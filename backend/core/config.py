@@ -1,6 +1,12 @@
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+# Values shipped in .env.example; never valid in a running deployment.
+PLACEHOLDER_SECRETS = {
+    "change-me-to-a-long-random-string-of-at-least-32-chars",
+}
 
 
 class Settings(BaseSettings):
@@ -24,6 +30,23 @@ class Settings(BaseSettings):
 
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=15, gt=0)
     REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=7, gt=0)
+
+    # Per-account lockout after repeated wrong passwords (any IP).
+    LOGIN_MAX_FAILURES: int = Field(default=5, gt=0)
+    LOGIN_FAILURE_WINDOW_MINUTES: int = Field(default=15, gt=0)
+
+    @field_validator("JWT_SECRET_KEY")
+    @classmethod
+    def _reject_placeholder_secret(cls, value: str) -> str:
+        lowered = value.lower()
+        if value in PLACEHOLDER_SECRETS or "change-me" in lowered or "changeme" in lowered:
+            raise ValueError(
+                "JWT_SECRET_KEY is still the example value. Generate one with: "
+                "python -c \"import secrets; print(secrets.token_urlsafe(48))\""
+            )
+        if len(set(value)) < 8:
+            raise ValueError("JWT_SECRET_KEY is too repetitive to be a real secret.")
+        return value
 
     # ------------------------------------------------------------------
     # Storage

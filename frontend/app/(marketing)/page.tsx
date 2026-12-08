@@ -65,7 +65,7 @@ const safeguards = [
   },
   {
     title: "Your data, deletable",
-    body: "Delete a resume or everything at once: files, matches, approvals and applications.",
+    body: "Delete a resume, all of your data, or the whole account, from settings, whenever you want.",
   },
 ]
 

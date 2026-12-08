@@ -178,7 +178,9 @@ def normalize_job(raw_job, source):
             raw_job.get("location"), dict
         ) else raw_job.get("location")
         remote_scope = location
-        remote = "remote" in str(location or "").lower() or None
+        # Company boards list office jobs too: only "Remote" in the
+        # location makes a Greenhouse job remote.
+        remote = "remote" in str(location or "").lower()
         posted_at = raw_job.get("updated_at")
 
     elif source == "lever":
@@ -192,9 +194,12 @@ def normalize_job(raw_job, source):
         location = categories.get("location")
         remote_scope = location
         workplace = str(raw_job.get("workplaceType") or "").lower()
-        remote = True if workplace == "remote" else (
-            False if workplace in {"onsite", "on-site"} else None
-        )
+        if workplace == "remote":
+            remote = True
+        elif workplace in {"onsite", "on-site", "hybrid"}:
+            remote = False
+        else:
+            remote = "remote" in str(location or "").lower()
 
         posted_at = raw_job.get("createdAt")
         if isinstance(posted_at, (int, float)):

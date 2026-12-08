@@ -24,50 +24,114 @@ logger = logging.getLogger(__name__)
 # Remote eligibility (DISC-3)
 # ----------------------------------------------------------------------
 
+# Canonical country name -> aliases matched case-insensitively.
 COUNTRY_ALIASES = {
-    "united states": ["united states", "usa", "u.s.", "us", "america"],
-    "united kingdom": ["united kingdom", "uk", "england", "great britain"],
-    "united arab emirates": ["united arab emirates", "uae"],
+    "united states": ["united states", "united states of america", "u.s.",
+                      "u.s.a.", "america"],
+    "united kingdom": ["united kingdom", "great britain", "britain", "england",
+                       "scotland", "wales", "northern ireland"],
+    "united arab emirates": ["united arab emirates"],
+    "czechia": ["czechia", "czech republic"],
+    "south korea": ["south korea", "korea", "republic of korea"],
+    "netherlands": ["netherlands", "the netherlands", "holland"],
+    "turkey": ["turkey", "türkiye", "turkiye"],
 }
+
+# Short upper-case codes are matched case-sensitively, so "us" in
+# "join us" never counts as a country.
+COUNTRY_CODES = {
+    "US": "united states", "USA": "united states",
+    "UK": "united kingdom", "GB": "united kingdom",
+    "UAE": "united arab emirates", "KSA": "saudi arabia",
+}
+
+_WESTERN_EUROPE = [
+    "germany", "france", "spain", "italy", "portugal", "netherlands",
+    "belgium", "luxembourg", "ireland", "austria", "switzerland",
+    "liechtenstein", "monaco", "andorra",
+]
+_NORDICS = ["sweden", "norway", "denmark", "finland", "iceland"]
+_EASTERN_EUROPE = [
+    "poland", "czechia", "slovakia", "hungary", "romania", "bulgaria",
+    "croatia", "slovenia", "serbia", "bosnia and herzegovina", "montenegro",
+    "north macedonia", "albania", "kosovo", "moldova", "ukraine",
+    "lithuania", "latvia", "estonia", "greece", "cyprus", "malta",
+]
+_EU = [
+    "austria", "belgium", "bulgaria", "croatia", "cyprus", "czechia",
+    "denmark", "estonia", "finland", "france", "germany", "greece",
+    "hungary", "ireland", "italy", "latvia", "lithuania", "luxembourg",
+    "malta", "netherlands", "poland", "portugal", "romania", "slovakia",
+    "slovenia", "spain", "sweden",
+]
+_NORTH_AMERICA = ["united states", "canada", "mexico"]
+_LATAM = [
+    "mexico", "brazil", "argentina", "colombia", "chile", "peru", "uruguay",
+    "paraguay", "bolivia", "ecuador", "venezuela", "costa rica", "panama",
+    "guatemala", "honduras", "el salvador", "nicaragua",
+    "dominican republic", "puerto rico",
+]
+_SOUTH_ASIA = ["india", "pakistan", "bangladesh", "sri lanka", "nepal"]
+_SOUTHEAST_ASIA = [
+    "philippines", "indonesia", "malaysia", "singapore", "vietnam",
+    "thailand", "cambodia",
+]
+_EAST_ASIA = ["japan", "south korea", "china", "hong kong", "taiwan"]
+_OCEANIA = ["australia", "new zealand"]
+_MIDDLE_EAST = [
+    "united arab emirates", "saudi arabia", "qatar", "bahrain", "kuwait",
+    "oman", "jordan", "lebanon", "israel", "turkey",
+]
+_AFRICA = [
+    "egypt", "south africa", "nigeria", "kenya", "ghana", "morocco",
+    "tunisia", "algeria", "ethiopia", "uganda", "rwanda", "tanzania",
+]
+_EUROPE = _WESTERN_EUROPE + _NORDICS + _EASTERN_EUROPE + ["united kingdom"]
+
+# Region -> (aliases, member countries).
+REGIONS = {
+    "europe": (["europe", "european"], _EUROPE),
+    "eu": (["eu", "european union", "eea"],
+           _EU + ["norway", "iceland", "liechtenstein"]),
+    "nordics": (["nordics", "nordic", "scandinavia"], _NORDICS),
+    "north america": (["north america"], _NORTH_AMERICA),
+    "americas": (["americas"], _NORTH_AMERICA + _LATAM),
+    "latam": (["latam", "latin america", "south america", "central america"],
+              _LATAM),
+    "apac": (["apac", "asia pacific", "asia-pacific"],
+             _SOUTH_ASIA + _SOUTHEAST_ASIA + _EAST_ASIA + _OCEANIA),
+    "asia": (["asia"],
+             _SOUTH_ASIA + _SOUTHEAST_ASIA + _EAST_ASIA + _MIDDLE_EAST),
+    "emea": (["emea"], _EUROPE + _MIDDLE_EAST + _AFRICA + ["pakistan"]),
+    "middle east": (["middle east", "mena", "gcc"], _MIDDLE_EAST + ["egypt"]),
+    "africa": (["africa"], _AFRICA),
+}
+
+KNOWN_COUNTRIES = sorted(
+    {country for _, members in REGIONS.values() for country in members}
+    | set(COUNTRY_ALIASES)
+)
 
 WORLDWIDE_TERMS = [
-    "worldwide", "anywhere", "global", "work from anywhere",
-    "all countries", "no location restriction",
+    "worldwide", "anywhere", "global", "globally", "work from anywhere",
+    "all countries", "no location restriction", "no location restrictions",
+    "fully distributed",
 ]
 
-# Regions -> (countries they clearly contain)
-REGION_MEMBERS = {
-    "europe": ["germany", "france", "spain", "italy", "portugal", "poland",
-               "netherlands", "ireland", "sweden", "norway", "denmark",
-               "finland", "switzerland", "austria", "belgium", "united kingdom",
-               "czechia", "romania", "greece", "hungary", "croatia"],
-    "eu": ["germany", "france", "spain", "italy", "portugal", "poland",
-           "netherlands", "ireland", "sweden", "denmark", "finland",
-           "austria", "belgium", "czechia", "romania", "greece", "hungary"],
-    "north america": ["united states", "canada", "mexico"],
-    "americas": ["united states", "canada", "mexico", "brazil", "argentina",
-                 "colombia", "chile", "peru"],
-    "latam": ["mexico", "brazil", "argentina", "colombia", "chile", "peru"],
-    "apac": ["india", "pakistan", "bangladesh", "sri lanka", "philippines",
-             "indonesia", "malaysia", "singapore", "vietnam", "thailand",
-             "australia", "new zealand", "japan", "south korea"],
-    "asia": ["india", "pakistan", "bangladesh", "sri lanka", "philippines",
-             "indonesia", "malaysia", "singapore", "vietnam", "thailand",
-             "japan", "south korea", "china", "united arab emirates"],
-    "emea": ["germany", "france", "spain", "italy", "united kingdom",
-             "united arab emirates", "egypt", "south africa", "nigeria",
-             "kenya", "pakistan", "saudi arabia", "turkey"],
-    "middle east": ["united arab emirates", "saudi arabia", "qatar",
-                    "egypt", "jordan", "turkey"],
-    "africa": ["egypt", "south africa", "nigeria", "kenya", "ghana", "morocco"],
-}
+REMOTE_TERMS = ["remote", "remotely", "distributed", "work from home", "wfh"]
+OFFICE_TERMS = ["hybrid", "on-site", "onsite", "on site", "in office", "in-office"]
 
-KNOWN_COUNTRIES = sorted({
-    country
-    for members in REGION_MEMBERS.values()
-    for country in members
-} | {"china", "hong kong", "israel", "cyprus", "malta", "lithuania",
-     "latvia", "estonia", "ukraine", "serbia", "bulgaria"})
+# "Anywhere except India", "Worldwide, excluding EU", "not available in X".
+_EXCLUSION_RE = re.compile(
+    r"\b(?:except(?:\s+for)?|excluding|excl\.?|other than|but not|"
+    r"not\s+(?:available|open|eligible|hiring)\s+(?:in|to|for|from)|"
+    r"outside(?:\s+of)?)\b",
+    re.IGNORECASE,
+)
+# "Anywhere in the US" is a country restriction, not a worldwide role.
+_ANYWHERE_IN_RE = re.compile(
+    r"\b(?:anywhere|globally)\s+(?:in|within|across|from)\b", re.IGNORECASE
+)
 
 
 def contains_term(text, terms) -> bool:
@@ -82,63 +146,163 @@ def contains_term(text, terms) -> bool:
     )
 
 
-def _aliases(country: str) -> list[str]:
-    country = country.lower().strip()
+def _code_positions(text: str, code: str):
+    return re.finditer(
+        r"(?<![A-Za-z0-9])" + re.escape(code) + r"(?![A-Za-z0-9])", text
+    )
+
+
+def _country_aliases(country: str) -> list[str]:
     return COUNTRY_ALIASES.get(country, [country])
+
+
+def normalize_country(value) -> str | None:
+    """Map free text such as "USA", "U.K." or "germany" to a canonical name."""
+    raw = str(value or "").strip()
+
+    if not raw:
+        return None
+
+    compact = raw.replace(".", "").upper()
+    if compact in COUNTRY_CODES:
+        return COUNTRY_CODES[compact]
+
+    lowered = raw.lower().strip(" .")
+
+    for canonical, aliases in COUNTRY_ALIASES.items():
+        if lowered in aliases:
+            return canonical
+
+    return lowered
+
+
+def _mentions_country(text: str, country: str) -> bool:
+    if contains_term(text, _country_aliases(country)):
+        return True
+
+    return any(
+        next(_code_positions(text, code), None)
+        for code, name in COUNTRY_CODES.items()
+        if name == country
+    )
+
+
+def _countries_in(text: str) -> set[str]:
+    found = {c for c in KNOWN_COUNTRIES if contains_term(text, _country_aliases(c))}
+    found |= {
+        name for code, name in COUNTRY_CODES.items()
+        if next(_code_positions(text, code), None)
+    }
+    return found
+
+
+def _regions_in(text: str) -> set[str]:
+    return {
+        region for region, (aliases, _) in REGIONS.items()
+        if contains_term(text, aliases)
+    }
+
+
+def _covers(text: str, country: str) -> bool:
+    """Does the text name the country, or a region that contains it?"""
+    if _mentions_country(text, country):
+        return True
+
+    return any(country in REGIONS[region][1] for region in _regions_in(text))
 
 
 def get_candidate_country(profile: dict | None) -> str | None:
     profile = profile if isinstance(profile, dict) else {}
 
-    country = profile.get("country")
+    country = normalize_country(profile.get("country"))
 
     if country:
-        return str(country).strip()
+        return country.title()
 
-    location = str(profile.get("location") or "").lower()
+    location = str(profile.get("location") or "")
+    lowered = location.lower()
 
-    for candidate in KNOWN_COUNTRIES + list(COUNTRY_ALIASES):
-        if contains_term(location, _aliases(candidate)):
-            return candidate.title()
+    # The last place named wins: "Karachi, Pakistan", "Austin, TX, USA".
+    best, best_pos = None, -1
+    for candidate in KNOWN_COUNTRIES:
+        for alias in _country_aliases(candidate):
+            for m in re.finditer(
+                r"(?<![a-z0-9])" + re.escape(alias) + r"(?![a-z0-9])", lowered
+            ):
+                if m.start() > best_pos:
+                    best, best_pos = candidate, m.start()
+    for code, name in COUNTRY_CODES.items():
+        for m in _code_positions(location, code):
+            if m.start() > best_pos:
+                best, best_pos = name, m.start()
 
-    return settings.DEFAULT_CANDIDATE_COUNTRY
+    if best:
+        return best.title()
+
+    default = normalize_country(settings.DEFAULT_CANDIDATE_COUNTRY)
+    return default.title() if default else None
 
 
 def classify_remote_eligibility(job: dict, candidate_country: str | None) -> str:
-    """worldwide | eligible | unknown | restricted | non_remote"""
+    """worldwide | eligible | unknown | restricted | non_remote
+
+    Order matters:
+      1. office and hybrid jobs are never remote-eligible;
+      2. an exclusion naming the candidate's country (or a region containing
+         it) wins over everything else;
+      3. a worldwide term wins over a country mention
+         ("Worldwide, US time zones preferred");
+      4. a named country or region decides eligible / restricted;
+      5. a bare city with no remote wording, from a source that does not
+         mark the job remote, is an office job.
+    """
 
     if job.get("remote") is False:
         return "non_remote"
 
-    scope = str(job.get("remote_scope") or "").strip().lower()
+    original = str(job.get("remote_scope") or "").strip()
 
-    if not scope:
+    if not original:
         return "unknown"
 
-    country = (candidate_country or "").lower().strip()
+    country = normalize_country(candidate_country)
 
-    if country and contains_term(scope, _aliases(country)):
-        return "eligible"
+    if contains_term(original, OFFICE_TERMS) and not contains_term(
+        original, REMOTE_TERMS + WORLDWIDE_TERMS
+    ):
+        return "non_remote"
 
-    for region, members in REGION_MEMBERS.items():
-        if contains_term(scope, [region]):
-            if country and country in members:
-                return "eligible"
+    match = _EXCLUSION_RE.search(original)
+    included = original[: match.start()] if match else original
+    excluded = original[match.end():] if match else ""
 
-    mentions_country = contains_term(
-        scope,
-        [alias for c in KNOWN_COUNTRIES for alias in _aliases(c)]
-        + [alias for aliases in COUNTRY_ALIASES.values() for alias in aliases],
-    )
-    mentions_region = contains_term(scope, list(REGION_MEMBERS))
-
-    if mentions_country or mentions_region:
-        # Restricted to places that do not include the candidate.
-        # Without a known candidate country we cannot confirm eligibility.
+    if excluded and (
+        not country
+        or _covers(excluded, country)
+    ) and (_countries_in(excluded) or _regions_in(excluded)):
+        # Without a candidate country an exclusion list can't be checked.
         return "restricted" if country else "unknown"
 
-    if contains_term(scope, WORLDWIDE_TERMS):
+    if contains_term(_ANYWHERE_IN_RE.sub(" ", included), WORLDWIDE_TERMS):
         return "worldwide"
+
+    if country and _covers(included, country):
+        return "eligible"
+
+    if _countries_in(included) or _regions_in(included):
+        # Limited to places that do not include the candidate. Without a
+        # known candidate country eligibility cannot be confirmed.
+        return "restricted" if country else "unknown"
+
+    if excluded and country:
+        # "Remote, except India" for a candidate outside India.
+        return "worldwide"
+
+    if job.get("remote") is not True and not contains_term(
+        original, REMOTE_TERMS + WORLDWIDE_TERMS
+    ):
+        # "Berlin" or "San Francisco, CA" from a company job board.
+        return "non_remote"
 
     return "unknown"
 

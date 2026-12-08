@@ -125,7 +125,14 @@ def apply_agent(state: dict) -> dict:
             run_id=run_id,
             event_type="approval_decision_processed",
             actor="user",
-            detail={"approval_id": approval_id, "result": result},
+            # IDs and outcome only: the result can hold the cover note and
+            # screening answers, which never belong in the audit log.
+            detail={
+                "approval_id": approval_id,
+                "status": result.get("status"),
+                "application_id": result.get("application_id"),
+                "missing_count": len(result.get("missing_information") or []),
+            },
         )
 
     return {

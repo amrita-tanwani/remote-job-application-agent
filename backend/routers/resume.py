@@ -4,6 +4,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 
 from agents.resume_agent import extract_text, parse_profile
 from core.config import settings
@@ -98,11 +99,13 @@ async def upload_resume(
     user_dir.mkdir(parents=True, exist_ok=True)
 
     saved_path = user_dir / f"{uuid4().hex}{extension}"
-    saved_path.write_bytes(file_content)
+    await run_in_threadpool(saved_path.write_bytes, file_content)
 
     try:
-        resume_text = extract_text(str(saved_path))
-        profile = parse_profile(resume_text)
+        # PDF parsing and the LLM call are blocking: keep them off the
+        # event loop so other requests (and SSE streams) keep flowing.
+        resume_text = await run_in_threadpool(extract_text, str(saved_path))
+        profile = await run_in_threadpool(parse_profile, resume_text)
 
     except ValueError as error:
         saved_path.unlink(missing_ok=True)
@@ -124,7 +127,8 @@ async def upload_resume(
             detail="Resume processing failed. Please try again."
         )
 
-    resume_id = save_resume(
+    resume_id = await run_in_threadpool(
+        save_resume,
         user_id=current_user["id"],
         file_path=str(saved_path),
         raw_text=resume_text,

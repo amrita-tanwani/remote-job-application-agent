@@ -28,11 +28,18 @@ const registerSchema = loginSchema.extend({
 type Values = z.infer<typeof loginSchema>
 
 /** Only allow same-site relative redirects after sign in. */
+/** Only same-origin paths; anything else (//evil, /%09/evil, javascript:) goes to the dashboard. */
 function safeNext(value: string | null) {
-  if (!value || !value.startsWith("/") || value.startsWith("//") || value.startsWith("/\\")) {
-    return "/dashboard"
+  const fallback = "/dashboard"
+  if (!value || !value.startsWith("/") || /[\\\u0000-\u001f]/.test(value)) return fallback
+  try {
+    const url = new URL(value, window.location.origin)
+    if (url.origin !== window.location.origin) return fallback
+    if (url.pathname.startsWith("//") || /^\/(login|register)(\/|$)/.test(url.pathname)) return fallback
+    return `${url.pathname}${url.search}${url.hash}`
+  } catch {
+    return fallback
   }
-  return value
 }
 
 export function AuthForm({ mode }: { mode: "login" | "register" }) {

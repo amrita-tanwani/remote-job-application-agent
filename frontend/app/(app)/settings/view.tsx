@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation"
 import { useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
-import { Download, Loader2, LogOut, Trash2 } from "lucide-react"
+import { Download, Loader2, LogOut, Trash2, UserX } from "lucide-react"
 import { toast } from "sonner"
 
 import { PageHeader, Panel } from "@/components/app/ui-bits"
@@ -21,7 +21,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { authRequest } from "@/lib/api"
-import { useDeleteMyData, useMe } from "@/lib/queries"
+import { useDeleteAccount, useDeleteMyData, useMe } from "@/lib/queries"
 
 function Row({ title, body, action }: { title: string; body: React.ReactNode; action: React.ReactNode }) {
   return (
@@ -43,6 +43,22 @@ export default function SettingsView() {
   const [open, setOpen] = useState(false)
   const [confirmText, setConfirmText] = useState("")
   const [signingOut, setSigningOut] = useState(false)
+  const removeAccount = useDeleteAccount()
+  const [accountOpen, setAccountOpen] = useState(false)
+  const [password, setPassword] = useState("")
+
+  const deleteAccount = () =>
+    removeAccount.mutate(password, {
+      onSuccess: async () => {
+        // The backend account is gone; clear the session cookies here.
+        await authRequest("logout").catch(() => undefined)
+        qc.clear()
+        toast.success("Your account has been deleted.")
+        router.replace("/")
+        router.refresh()
+      },
+      onError: (e) => toast.error(e.message),
+    })
 
   const signOut = async () => {
     setSigningOut(true)
@@ -92,15 +108,68 @@ export default function SettingsView() {
           />
           <Row
             title="Delete my data"
-            body="Removes your resumes and their files, matches, approvals and applications. Your account, preferences and audit log remain."
+            body="Removes your resumes and their files, preferences, matches, approvals, applications and saved workflow state. Your account stays; the audit log keeps its entries with drafts and answers removed."
             action={
               <Button variant="destructive" onClick={() => setOpen(true)}>
                 <Trash2 /> Delete data
               </Button>
             }
           />
+          <Row
+            title="Delete account"
+            body="Deletes your account and everything in it, including the audit log. You will be signed out."
+            action={
+              <Button variant="destructive" onClick={() => setAccountOpen(true)}>
+                <UserX /> Delete account
+              </Button>
+            }
+          />
         </div>
       </Panel>
+
+      <AlertDialog
+        open={accountOpen}
+        onOpenChange={(v) => {
+          setAccountOpen(v)
+          if (!v) setPassword("")
+        }}
+      >
+        <AlertDialogContent>
+          <form
+            className="contents"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (password && !removeAccount.isPending) deleteAccount()
+            }}
+          >
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete your account?</AlertDialogTitle>
+              <AlertDialogDescription>
+                Your account, resumes, matches, approvals, applications and audit log are deleted permanently. This can&apos;t be undone.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <div className="space-y-2">
+              <Label htmlFor="confirm-password" className="text-[13px]">
+                Enter your password to confirm
+              </Label>
+              <Input
+                id="confirm-password"
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete="current-password"
+              />
+            </div>
+            <AlertDialogFooter>
+              <AlertDialogCancel type="button">Cancel</AlertDialogCancel>
+              <Button type="submit" variant="destructive" disabled={!password || removeAccount.isPending}>
+                {removeAccount.isPending && <Loader2 className="animate-spin" />}
+                Delete account
+              </Button>
+            </AlertDialogFooter>
+          </form>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog
         open={open}
@@ -113,7 +182,7 @@ export default function SettingsView() {
           <AlertDialogHeader>
             <AlertDialogTitle>Delete all of your data?</AlertDialogTitle>
             <AlertDialogDescription>
-              Resumes, files, matches, approvals and applications are deleted permanently. This can&apos;t be undone.
+              Resumes, files, preferences, matches, approvals and applications are deleted permanently. This can&apos;t be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <div className="space-y-2">

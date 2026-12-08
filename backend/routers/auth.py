@@ -8,6 +8,7 @@ from schemas.auth import (
     LoginRequest,
     RefreshRequest,
     LogoutRequest,
+    DeleteAccountRequest,
     UserResponse,
     TokenResponse,
 )
@@ -19,7 +20,9 @@ from services.auth_service import (
     rotate_refresh_token,
     revoke_refresh_token,
 )
-from services.user_data_service import delete_user_data
+from services import login_throttle
+from services.agent_run_repository import get_active_run
+from services.user_data_service import delete_user_account, delete_user_data
 
 
 router = APIRouter(
@@ -56,17 +59,28 @@ def register(data: RegisterRequest):
 @router.post("/login", response_model=TokenResponse)
 def login(data: LoginRequest):
 
+    wait = login_throttle.retry_after_seconds(data.email)
+
+    if wait:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed sign-in attempts. Try again later.",
+            headers={"Retry-After": str(wait)},
+        )
+
     user = authenticate_user(
         email=data.email,
         password=data.password,
     )
 
     if not user:
+        login_throttle.record_failure(data.email)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
         )
 
+    login_throttle.record_success(data.email)
     return issue_tokens(user["id"])
 
 
@@ -121,10 +135,50 @@ def get_current_user_profile(current_user: dict = Depends(get_current_user)):
     return current_user
 
 
+def _ensure_no_active_run(user_id: int):
+    if get_active_run(user_id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A job search is still running. Try again when it finishes.",
+        )
+
+
 @users_router.delete("/me/data")
 def delete_my_data(current_user: dict = Depends(get_current_user)):
-    """Delete resumes (and files), matches, approvals and applications."""
+    """Delete resumes (and files), preferences, matches, approvals,
+    applications and workflow checkpoints. The account stays."""
 
+    _ensure_no_active_run(current_user["id"])
     counts = delete_user_data(current_user["id"])
 
     return {"message": "Your data has been deleted.", "deleted": counts}
+
+
+@users_router.delete("/me")
+def delete_my_account(
+    data: DeleteAccountRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Delete the account and everything in it. Requires the password."""
+
+    email = current_user["email"]
+    wait = login_throttle.retry_after_seconds(email)
+
+    if wait:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many wrong passwords. Try again later.",
+            headers={"Retry-After": str(wait)},
+        )
+
+    if not authenticate_user(email=email, password=data.password):
+        login_throttle.record_failure(email)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Password is incorrect.",
+        )
+
+    _ensure_no_active_run(current_user["id"])
+    counts = delete_user_account(current_user["id"])
+
+    return {"message": "Your account has been deleted.", "deleted": counts}

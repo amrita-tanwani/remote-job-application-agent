@@ -34,7 +34,7 @@ uv run python -m scripts.check_llm
 | `API_KEY` | required | DeepInfra API key |
 | `API_BASE_URL` | `https://api.deepinfra.com/v1/openai` | OpenAI-compatible endpoint |
 | `MODEL_NAME` | `deepseek-ai/DeepSeek-V4.1-Flash` | Model for parsing, scoring and drafting |
-| `JWT_SECRET_KEY` | required (32+ chars) | Signs access tokens |
+| `JWT_SECRET_KEY` | required (32+ chars) | Signs access tokens. The `.env.example` placeholder is rejected at startup |
 | `DATABASE_URL` | `sqlite:///./job_agent.db` | App database |
 | `CHECKPOINT_DB_PATH` | `./checkpoints.db` | LangGraph checkpoints (pending approvals) |
 | `CHROMA_PATH` | `./chroma_db` | Job embeddings |
@@ -43,6 +43,7 @@ uv run python -m scripts.check_llm
 | `DEFAULT_CANDIDATE_COUNTRY` | none | Used when the resume has no country |
 | `GREENHOUSE_BOARDS`, `LEVER_SITES` | empty | Extra company boards, comma separated |
 | `TRUST_PROXY_HEADERS` | `false` | Rate-limit by `X-Forwarded-For` (enable behind the Next.js frontend) |
+| `LOGIN_MAX_FAILURES` / `LOGIN_FAILURE_WINDOW_MINUTES` | `5` / `15` | Lock an account's sign-in after this many wrong passwords in the window (429) |
 
 See `.env.example` for the full list.
 

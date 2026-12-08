@@ -42,8 +42,17 @@ Security details:
 
 Behind the BFF the backend sees every request coming from the Next.js server.
 Set `TRUST_PROXY_HEADERS=true` in the backend `.env` so its rate limits use
-the client IP from `X-Forwarded-For`. Only do this when the backend is not
+the client IP the BFF forwards. Only do this when the backend is not
 reachable from the internet directly.
+
+The BFF forwards exactly one address: the one written by the nearest trusted
+reverse proxy (`TRUSTED_PROXY_COUNT`, default 1). A client-supplied
+`X-Forwarded-For` can't be used to dodge the limits. Run Next.js behind a
+proxy that appends the client address (nginx, Caddy, your platform's load
+balancer).
+
+If the backend is down, API calls return 503 and the session cookies are
+kept; only a refresh the backend rejects signs the user out.
 
 ## Environment
 
@@ -52,6 +61,7 @@ reachable from the internet directly.
 | `BACKEND_URL` | `http://127.0.0.1:8000` | FastAPI base URL (server-side only) |
 | `COOKIE_SECURE` | `true` in production | Set `false` only to test a production build over plain http |
 | `NEXT_PUBLIC_ALLOW_INDEXING` | `false` | Alpha builds are `noindex` with a disallow-all `robots.txt` |
+| `TRUSTED_PROXY_COUNT` | `1` | Reverse proxies in front of Next.js; picks the client IP from `X-Forwarded-For`. `0` forwards none |
 
 ## Production
 

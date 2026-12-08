@@ -259,3 +259,13 @@ export function useDeleteMyData() {
     onSuccess: () => qc.invalidateQueries(),
   })
 }
+
+export function useDeleteAccount() {
+  return useMutation({
+    mutationFn: (password: string) =>
+      api<{ deleted: Record<string, number> }>("users/me", {
+        method: "DELETE",
+        body: json({ password }),
+      }),
+  })
+}

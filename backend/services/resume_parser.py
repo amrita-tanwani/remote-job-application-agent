@@ -2,7 +2,13 @@
 from pathlib import Path
 
 from pypdf import PdfReader
+from pypdf.errors import PdfReadError
 from docx import Document
+
+
+# Resumes are short. Bound the work a crafted file can cause.
+MAX_PDF_PAGES = 10
+MAX_TEXT_CHARS = 100_000
 
 
 def extract_resume_text(file_path: str) -> str:
@@ -20,16 +26,30 @@ def extract_resume_text(file_path: str) -> str:
     extension = path.suffix.lower()
 
     if extension == ".pdf":
-        reader = PdfReader(str(path))
+        try:
+            reader = PdfReader(str(path))
 
-        if reader.is_encrypted:
-            raise ValueError("Encrypted PDF files are not supported.")
+            if reader.is_encrypted:
+                raise ValueError("Encrypted PDF files are not supported.")
 
-        text_parts = []
+            if len(reader.pages) > MAX_PDF_PAGES:
+                raise ValueError(
+                    f"Resume PDF has more than {MAX_PDF_PAGES} pages."
+                )
 
-        for page in reader.pages:
-            page_text = page.extract_text() or ""
-            text_parts.append(page_text)
+            text_parts = []
+            total = 0
+
+            for page in reader.pages:
+                page_text = page.extract_text() or ""
+                text_parts.append(page_text)
+                total += len(page_text)
+
+                if total > MAX_TEXT_CHARS:
+                    break
+
+        except PdfReadError as error:
+            raise ValueError("The PDF file could not be read.") from error
 
         extracted_text = "\n".join(text_parts)
 
@@ -60,7 +80,7 @@ def extract_resume_text(file_path: str) -> str:
             "Only PDF and DOCX files are supported."
         )
 
-    extracted_text = extracted_text.strip()
+    extracted_text = extracted_text.strip()[:MAX_TEXT_CHARS]
 
     if not extracted_text:
         raise ValueError(

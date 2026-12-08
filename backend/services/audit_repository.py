@@ -12,13 +12,65 @@ from database.models import AuditEvent
 logger = logging.getLogger(__name__)
 
 
+# Keys whose values are user-written or resume-derived content. The audit
+# log records what happened (IDs, statuses, counts), never the content.
+SENSITIVE_KEYS = {
+    "payload", "final_payload", "draft", "application_draft", "edited_draft",
+    "cover_note", "cover_letter", "answers", "screening_answers",
+    "resume_text", "raw_text", "profile", "resume_data", "parsed_data",
+    "password", "access_token", "refresh_token",
+}
+REDACTED = "[redacted]"
+
+
+def scrub(value):
+    """Replace sensitive values anywhere in a JSON-like structure."""
+
+    if isinstance(value, dict):
+        return {
+            key: REDACTED if str(key).lower() in SENSITIVE_KEYS else scrub(item)
+            for key, item in value.items()
+        }
+
+    if isinstance(value, list):
+        return [scrub(item) for item in value]
+
+    return value
+
+
 def _json_safe(detail) -> dict:
     """Make sure the detail can be stored as JSON (datetimes, sets, ...)."""
 
     if not isinstance(detail, dict):
         detail = {"value": detail}
 
-    return json.loads(json.dumps(detail, default=str))
+    return scrub(json.loads(json.dumps(detail, default=str)))
+
+
+def redact_user_audit_details(user_id: int) -> int:
+    """Privacy exception to append-only: scrub content from a user's events.
+
+    Used by "delete my data". Event rows, types and times stay; only
+    sensitive values inside detail_json are replaced. Returns rows changed.
+    """
+
+    changed = 0
+
+    with SessionLocal() as db:
+        events = db.scalars(
+            select(AuditEvent).where(AuditEvent.user_id == user_id)
+        ).all()
+
+        for event in events:
+            cleaned = scrub(event.detail_json or {})
+
+            if cleaned != event.detail_json:
+                event.detail_json = cleaned
+                changed += 1
+
+        db.commit()
+
+    return changed
 
 
 def log_audit_event(

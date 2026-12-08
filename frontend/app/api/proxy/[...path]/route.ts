@@ -63,8 +63,10 @@ async function handle(request: NextRequest, { params }: Context) {
   }
 
   if (!accessToken && refreshToken) {
-    renewed = await refreshTokens(refreshToken, forwardedHeaders(request))
-    if (!renewed) return unauthorized()
+    const result = await refreshTokens(refreshToken, forwardedHeaders(request))
+    if (result.status === "unauthorized") return unauthorized()
+    if (result.status === "unavailable") return unavailable()
+    renewed = result.tokens
     accessToken = renewed.access_token
   }
 
@@ -84,17 +86,16 @@ async function handle(request: NextRequest, { params }: Context) {
 
     // Expired access token: refresh once and retry.
     if (upstream.status === 401 && refreshToken && !renewed) {
-      renewed = await refreshTokens(refreshToken, forwardedHeaders(request))
-      if (!renewed) return unauthorized()
+      const result = await refreshTokens(refreshToken, forwardedHeaders(request))
+      if (result.status === "unauthorized") return unauthorized()
+      if (result.status === "unavailable") return unavailable()
+      renewed = result.tokens
       upstream = await send(renewed.access_token)
     }
   } catch (error) {
     if (request.signal.aborted) return new NextResponse(null, { status: 499 })
     console.error("Backend request failed", error)
-    return NextResponse.json(
-      { message: "The service is unavailable. Try again shortly." },
-      { status: 503 },
-    )
+    return unavailable()
   }
 
   if (upstream.status === 401) return unauthorized()
@@ -112,6 +113,14 @@ async function handle(request: NextRequest, { params }: Context) {
   const response = new NextResponse(upstream.body, { status: upstream.status, headers })
   if (renewed) setSessionCookies(response, renewed)
   return response
+}
+
+/** Backend down or failing: keep the session cookies so nobody is signed out. */
+function unavailable() {
+  return NextResponse.json(
+    { code: "unavailable", message: "The service is unavailable. Try again shortly." },
+    { status: 503, headers: { "Retry-After": "5" } },
+  )
 }
 
 function unauthorized() {

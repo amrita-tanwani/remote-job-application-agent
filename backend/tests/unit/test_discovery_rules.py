@@ -20,9 +20,72 @@ def test_remote_eligibility():
     assert classify_remote_eligibility({"remote": False, "remote_scope": "Worldwide"}, "Pakistan") == "non_remote"
 
 
+def test_remote_eligibility_aliases_and_regions():
+    c = classify_remote_eligibility
+    assert c({"remote_scope": "USA Only"}, "US") == "eligible"
+    assert c({"remote_scope": "United States"}, "USA") == "eligible"
+    assert c({"remote_scope": "US"}, "United States") == "eligible"
+    assert c({"remote_scope": "Europe"}, "UK") == "eligible"
+    assert c({"remote_scope": "Europe"}, "Lithuania") == "eligible"
+    assert c({"remote_scope": "EU"}, "Bulgaria") == "eligible"
+    assert c({"remote_scope": "Remote - LATAM"}, "Brazil") == "eligible"
+    # "us" inside ordinary words is not the United States.
+    assert c({"remote": True, "remote_scope": "Join us remotely"}, "Pakistan") == "unknown"
+
+
+def test_remote_eligibility_exclusions_and_worldwide():
+    c = classify_remote_eligibility
+    assert c({"remote_scope": "Anywhere except India"}, "India") == "restricted"
+    assert c({"remote_scope": "Anywhere except India"}, "Pakistan") == "worldwide"
+    assert c({"remote_scope": "Worldwide, excluding Europe"}, "Germany") == "restricted"
+    assert c({"remote_scope": "Remote, not available in the UK"}, "United Kingdom") == "restricted"
+    assert c({"remote_scope": "Worldwide (preferably US timezones)"}, "India") == "worldwide"
+    assert c({"remote_scope": "USA, Canada, Worldwide"}, "Pakistan") == "worldwide"
+    # "Anywhere in the US" is a country restriction, not worldwide.
+    assert c({"remote_scope": "Anywhere in the US"}, "Pakistan") == "restricted"
+    assert c({"remote_scope": "Anywhere in the US"}, "USA") == "eligible"
+
+
+def test_remote_eligibility_office_jobs():
+    c = classify_remote_eligibility
+    assert c({"remote": None, "remote_scope": "San Francisco, CA"}, "Pakistan") == "non_remote"
+    assert c({"remote_scope": "Berlin"}, "Germany") == "non_remote"
+    assert c({"remote_scope": "Hybrid - London"}, "UK") == "non_remote"
+    assert c({"remote": True, "remote_scope": "Berlin"}, "Germany") == "unknown"
+    assert c({"remote": True, "remote_scope": "Remote"}, "Germany") == "unknown"
+
+
+def test_ats_office_jobs_are_not_remote():
+    gh_office = normalize_job(
+        {"id": 1, "title": "Engineer", "company_name": "Acme",
+         "absolute_url": "https://a.com/1", "location": {"name": "New York, NY"}},
+        "greenhouse",
+    )
+    gh_remote = normalize_job(
+        {"id": 2, "title": "Engineer", "company_name": "Acme",
+         "absolute_url": "https://a.com/2", "location": {"name": "Remote - US"}},
+        "greenhouse",
+    )
+    lever_hybrid = normalize_job(
+        {"id": "3", "text": "Engineer", "company": "Acme",
+         "applyUrl": "https://a.com/3", "workplaceType": "hybrid",
+         "categories": {"location": "London"}},
+        "lever",
+    )
+
+    assert gh_office["remote"] is False
+    assert gh_remote["remote"] is True
+    assert lever_hybrid["remote"] is False
+    assert classify_remote_eligibility(gh_office, "United States") == "non_remote"
+    assert classify_remote_eligibility(gh_remote, "USA") == "eligible"
+
+
 def test_candidate_country_from_location():
     assert get_candidate_country({"location": "Karachi, Pakistan"}) == "Pakistan"
     assert get_candidate_country({"country": "Germany"}) == "Germany"
+    assert get_candidate_country({"country": "USA"}) == "United States"
+    assert get_candidate_country({"location": "Austin, TX, USA"}) == "United States"
+    assert get_candidate_country({"location": "Vilnius, Lithuania"}) == "Lithuania"
 
 
 def test_title_and_seniority_filters():

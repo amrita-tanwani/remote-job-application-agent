@@ -198,3 +198,138 @@ def test_rate_limit_key_uses_forwarded_for_when_trusted(monkeypatch):
 
     monkeypatch.setattr(settings, "TRUST_PROXY_HEADERS", True)
     assert middleware.client_ip(request) == "203.0.113.7"
+
+
+def test_login_locks_account_after_repeated_failures(client, monkeypatch):
+    from core.config import settings
+    from services import login_throttle
+
+    login_throttle.reset()
+    monkeypatch.setattr(settings, "LOGIN_MAX_FAILURES", 3)
+
+    email = f"{uuid4().hex[:10]}@example.com"
+    client.post("/api/v1/auth/register", json={"email": email, "password": "password123"})
+
+    for _ in range(3):
+        wrong = client.post("/api/v1/auth/login", json={"email": email, "password": "wrong-pass"})
+        assert wrong.status_code == 401
+
+    # Locked, even with the right password and a different client IP.
+    locked = client.post(
+        "/api/v1/auth/login",
+        json={"email": email.upper(), "password": "password123"},
+        headers={"X-Forwarded-For": "198.51.100.9"},
+    )
+    assert locked.status_code == 429
+    assert int(locked.headers["Retry-After"]) > 0
+
+    login_throttle.reset()
+    assert client.post(
+        "/api/v1/auth/login", json={"email": email, "password": "password123"}
+    ).status_code == 200
+
+
+def test_delete_data_clears_preferences_checkpoints_and_audit_content(client, seeded):
+    from agents.graph import job_application_graph
+    from database.connection import SessionLocal
+    from database.models import Approval, AuditEvent
+
+    headers = _login_seeded(client, seeded)
+
+    prepared = client.post(f"/api/v1/matches/{seeded['match_id']}/prepare", headers=headers)
+    approval_id = prepared.json()["approval_id"]
+    missing = prepared.json()["review"]["missing_information"]
+    client.post(
+        f"/api/v1/approvals/{approval_id}/decision",
+        json={"decision": "approved", "edited_draft": {"answers": {q: "Secret answer" for q in missing}}},
+        headers=headers,
+    )
+
+    with SessionLocal() as db:
+        thread_id = db.get(Approval, approval_id).thread_id
+    config = {"configurable": {"thread_id": thread_id}}
+    assert job_application_graph.get_state(config).values
+
+    response = client.delete("/api/v1/users/me/data", headers=headers)
+    assert response.status_code == 200, response.text
+    deleted = response.json()["deleted"]
+    assert deleted["preferences"] == 1
+    assert deleted["checkpoints"] >= 1
+
+    assert client.get("/api/v1/preferences", headers=headers).status_code == 404
+    assert not job_application_graph.get_state(config).values
+
+    with SessionLocal() as db:
+        details = [
+            str(e.detail_json)
+            for e in db.query(AuditEvent).filter(AuditEvent.user_id == seeded["user_id"])
+        ]
+    assert details, "audit events are kept"
+    assert not any("Secret answer" in d or "Dear Hiring Team" in d for d in details)
+
+
+def test_delete_account(client, seeded):
+    from database.connection import SessionLocal
+    from database.models import AuditEvent, User
+
+    headers = _login_seeded(client, seeded)
+    client.post(f"/api/v1/matches/{seeded['match_id']}/prepare", headers=headers)
+
+    wrong = client.request(
+        "DELETE", "/api/v1/users/me", json={"password": "not-it"}, headers=headers
+    )
+    assert wrong.status_code == 403
+
+    response = client.request(
+        "DELETE", "/api/v1/users/me", json={"password": "password123"}, headers=headers
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["deleted"]["account"] == 1
+
+    with SessionLocal() as db:
+        assert db.get(User, seeded["user_id"]) is None
+        assert db.query(AuditEvent).filter(AuditEvent.user_id == seeded["user_id"]).count() == 0
+
+    assert client.get("/api/v1/users/me", headers=headers).status_code == 401
+    assert client.post(
+        "/api/v1/auth/login", json={"email": seeded["email"], "password": "password123"}
+    ).status_code == 401
+
+
+def test_placeholder_jwt_secret_is_rejected():
+    import pytest
+    from pydantic import ValidationError
+
+    from core.config import Settings
+
+    with pytest.raises(ValidationError):
+        Settings(
+            API_KEY="x",
+            JWT_SECRET_KEY="change-me-to-a-long-random-string-of-at-least-32-chars",
+        )
+    with pytest.raises(ValidationError):
+        Settings(API_KEY="x", JWT_SECRET_KEY="a" * 40)
+
+
+def test_audit_detail_is_scrubbed():
+    from services.audit_repository import scrub
+
+    cleaned = scrub({"approval_id": 1, "result": {"payload": {"cover_note": "hi"}, "status": "prepared"}})
+    assert cleaned == {"approval_id": 1, "result": {"payload": "[redacted]", "status": "prepared"}}
+
+
+def test_pdf_page_cap(tmp_path):
+    import pytest
+    from pypdf import PdfWriter
+
+    from services.resume_parser import MAX_PDF_PAGES, extract_resume_text
+
+    writer = PdfWriter()
+    for _ in range(MAX_PDF_PAGES + 1):
+        writer.add_blank_page(width=200, height=200)
+    path = tmp_path / "long.pdf"
+    with open(path, "wb") as fh:
+        writer.write(fh)
+
+    with pytest.raises(ValueError, match="pages"):
+        extract_resume_text(str(path))
