@@ -1,0 +1,158 @@
+"""
+Middleware (outermost first): request ID -> logging -> CORS -> rate limit.
+Error handling lives in exception handlers; auth is a dependency.
+"""
+
+import json
+import logging
+import threading
+import time
+import uuid
+from collections import defaultdict, deque
+
+from fastapi import Request
+from fastapi.responses import JSONResponse
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from core.config import settings
+
+
+logger = logging.getLogger("api")
+
+
+class JsonFormatter(logging.Formatter):
+    """Structured JSON logs. Never log bodies (resume text, tokens, passwords)."""
+
+    def format(self, record):
+        data = {
+            "time": self.formatTime(record, "%Y-%m-%dT%H:%M:%S"),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+
+        for key in ("request_id", "method", "path", "status", "latency_ms", "client"):
+            value = getattr(record, key, None)
+            if value is not None:
+                data[key] = value
+
+        if record.exc_info:
+            data["exception"] = self.formatException(record.exc_info)
+
+        return json.dumps(data, default=str)
+
+
+def configure_logging():
+    handler = logging.StreamHandler()
+    handler.setFormatter(JsonFormatter())
+
+    root = logging.getLogger()
+    root.handlers = [handler]
+    root.setLevel(logging.INFO)
+
+    # Library noise
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("chromadb").setLevel(logging.WARNING)
+
+
+class RequestContextMiddleware(BaseHTTPMiddleware):
+    """Accept or generate X-Request-ID and log one line per request."""
+
+    async def dispatch(self, request: Request, call_next):
+        request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+        request_id = request_id[:100]
+        request.state.request_id = request_id
+
+        started = time.perf_counter()
+
+        try:
+            response = await call_next(request)
+        except Exception:
+            logger.exception(
+                "Unhandled error",
+                extra={"request_id": request_id, "path": request.url.path},
+            )
+            response = JSONResponse(
+                status_code=500,
+                content={
+                    "code": "internal_error",
+                    "message": "Internal server error",
+                    "request_id": request_id,
+                },
+            )
+
+        response.headers["X-Request-ID"] = request_id
+
+        logger.info(
+            "request",
+            extra={
+                "request_id": request_id,
+                "method": request.method,
+                "path": request.url.path,
+                "status": response.status_code,
+                "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+                "client": request.client.host if request.client else None,
+            },
+        )
+
+        return response
+
+
+class RateLimitMiddleware(BaseHTTPMiddleware):
+    """Simple in-memory sliding-window limit per client IP (single process).
+
+    Stricter on auth (AUTH-4) and on endpoints that start agent runs.
+    """
+
+    RULES = [
+        # (method, path prefix, max requests, window seconds)
+        ("POST", "/api/v1/auth/login", 10, 60),
+        ("POST", "/api/v1/auth/register", 5, 60),
+        ("POST", "/api/v1/agent/runs", 5, 60),
+        ("POST", "/api/v1/matches/", 20, 60),
+        ("POST", "/api/v1/resumes", 10, 60),
+    ]
+    DEFAULT = (240, 60)
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.hits: dict[tuple, deque] = defaultdict(deque)
+        self.lock = threading.Lock()
+
+    def _rule(self, request: Request):
+        for method, prefix, limit, window in self.RULES:
+            if request.method == method and request.url.path.startswith(prefix):
+                return prefix, limit, window
+
+        return "default", *self.DEFAULT
+
+    async def dispatch(self, request: Request, call_next):
+        if request.method == "OPTIONS" or not settings.RATE_LIMIT_ENABLED:
+            return await call_next(request)
+
+        bucket, limit, window = self._rule(request)
+        client = request.client.host if request.client else "unknown"
+        key = (client, bucket)
+        now = time.monotonic()
+
+        with self.lock:
+            hits = self.hits[key]
+
+            while hits and now - hits[0] > window:
+                hits.popleft()
+
+            if len(hits) >= limit:
+                retry_after = int(window - (now - hits[0])) + 1
+                return JSONResponse(
+                    status_code=429,
+                    headers={"Retry-After": str(retry_after)},
+                    content={
+                        "code": "rate_limited",
+                        "message": "Too many requests. Please slow down.",
+                        "request_id": getattr(request.state, "request_id", None),
+                    },
+                )
+
+            hits.append(now)
+
+        return await call_next(request)

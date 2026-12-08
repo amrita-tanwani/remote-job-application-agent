@@ -1,0 +1,81 @@
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+
+    # ------------------------------------------------------------------
+    # LLM configuration (DeepInfra, OpenAI-compatible endpoint)
+    # ------------------------------------------------------------------
+    API_KEY: str
+    MODEL_NAME: str = "deepseek-ai/DeepSeek-V4.1-Flash"
+    API_BASE_URL: str = "https://api.deepinfra.com/v1/openai"
+
+    LLM_TEMPERATURE: float = 0.2
+    LLM_TIMEOUT_SECONDS: float = Field(default=60, gt=0)
+    LLM_MAX_RETRIES: int = Field(default=3, ge=0)
+
+    # ------------------------------------------------------------------
+    # Authentication
+    # ------------------------------------------------------------------
+    JWT_SECRET_KEY: str = Field(min_length=32)
+    JWT_ALGORITHM: str = "HS256"
+
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=15, gt=0)
+    REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=7, gt=0)
+
+    # ------------------------------------------------------------------
+    # Storage
+    # ------------------------------------------------------------------
+    DATABASE_URL: str = "sqlite:///./job_agent.db"
+    CHECKPOINT_DB_PATH: str = "./checkpoints.db"
+    CHROMA_PATH: str = "./chroma_db"
+    UPLOAD_DIR: str = "uploads/resumes"
+
+    # ------------------------------------------------------------------
+    # API
+    # ------------------------------------------------------------------
+    CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
+    RATE_LIMIT_ENABLED: bool = True
+
+    # ------------------------------------------------------------------
+    # Agent behaviour
+    # ------------------------------------------------------------------
+    APPROVAL_EXPIRY_HOURS: int = Field(default=24, gt=0)
+
+    # How many ranked matches to keep per discovery run.
+    MATCH_TOP_N: int = Field(default=20, gt=0)
+
+    # How many of the best heuristic matches get an LLM rationale/score.
+    LLM_RATIONALE_TOP_N: int = Field(default=10, ge=0)
+
+    # Used for remote-eligibility checks when the resume has no country.
+    DEFAULT_CANDIDATE_COUNTRY: str | None = None
+
+    # Descriptive User-Agent sent to job boards (PRD: respect source terms).
+    JOB_SOURCE_USER_AGENT: str = (
+        "AI-Remote-Job-Application-Agent/1.0 (personal job search assistant)"
+    )
+    JOB_SOURCE_CACHE_MINUTES: int = Field(default=60, ge=0)
+
+    # Optional company boards, comma separated (e.g. "gitlab,stripe").
+    GREENHOUSE_BOARDS: str = ""
+    LEVER_SITES: str = ""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore"
+    )
+
+    @property
+    def cors_origins(self) -> list[str]:
+        return [
+            origin.strip()
+            for origin in self.CORS_ORIGINS.split(",")
+            if origin.strip()
+        ]
+
+
+settings = Settings()
