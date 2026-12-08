@@ -42,6 +42,7 @@ uv run python -m scripts.check_llm
 | `MATCH_TOP_N` / `LLM_RATIONALE_TOP_N` | `20` / `10` | Matches kept / matches scored by the LLM |
 | `DEFAULT_CANDIDATE_COUNTRY` | none | Used when the resume has no country |
 | `GREENHOUSE_BOARDS`, `LEVER_SITES` | empty | Extra company boards, comma separated |
+| `TRUST_PROXY_HEADERS` | `false` | Rate-limit by `X-Forwarded-For` (enable behind the Next.js frontend) |
 
 See `.env.example` for the full list.
 
@@ -51,8 +52,10 @@ See `.env.example` for the full list.
 POST /resumes ──> resume parsed by the LLM (review/fix with PATCH /resumes/{id})
 PUT /preferences
 POST /agent/runs ──> supervisor ─> resume_agent ─> discovery_agent ─> matching_agent
-                     (returns run_id at once; follow GET /agent/runs/{id}/events)
+                     (returns run_id at once; follow GET /agent/runs/{id}/events;
+                      GET /agent/runs lists recent runs)
 GET /matches ──> score, reason, matched skills, gaps
+PATCH /matches/{id} ──> shortlist or dismiss (dismissed jobs are not suggested again)
 POST /matches/{id}/prepare ──> preparation_agent ─> apply_agent ── pauses (interrupt)
                                                         │
 POST /approvals/{id}/decision  approve / edit / reject ─┘

@@ -152,3 +152,49 @@ def test_delete_my_data(client, seeded):
     assert response.status_code == 200
     assert response.json()["deleted"]["resumes"] == 1
     assert client.get("/api/v1/matches", headers=headers).json()["total"] == 0
+
+
+def test_runs_list_and_match_status(client, seeded):
+    headers = _login_seeded(client, seeded)
+
+    runs = client.get("/api/v1/agent/runs", headers=headers)
+    assert runs.status_code == 200, runs.text
+    assert isinstance(runs.json()["runs"], list)
+
+    match_id = seeded["match_id"]
+
+    response = client.patch(
+        f"/api/v1/matches/{match_id}", json={"status": "shortlisted"}, headers=headers
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "shortlisted"
+
+    bad = client.patch(
+        f"/api/v1/matches/{match_id}", json={"status": "applied"}, headers=headers
+    )
+    assert bad.status_code == 422
+
+    missing = client.patch(
+        "/api/v1/matches/999999", json={"status": "rejected"}, headers=headers
+    )
+    assert missing.status_code == 404
+
+
+def test_rate_limit_key_uses_forwarded_for_when_trusted(monkeypatch):
+    from starlette.requests import Request
+
+    from core import middleware
+    from core.config import settings
+
+    scope = {
+        "type": "http",
+        "headers": [(b"x-forwarded-for", b"203.0.113.7, 10.0.0.1")],
+        "client": ("10.0.0.1", 1234),
+    }
+    request = Request(scope)
+
+    monkeypatch.setattr(settings, "TRUST_PROXY_HEADERS", False)
+    assert middleware.client_ip(request) == "10.0.0.1"
+
+    monkeypatch.setattr(settings, "TRUST_PROXY_HEADERS", True)
+    assert middleware.client_ip(request) == "203.0.113.7"

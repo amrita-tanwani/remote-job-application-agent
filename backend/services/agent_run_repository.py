@@ -82,3 +82,45 @@ def update_agent_run(
         db.commit()
 
         return True
+
+
+def list_agent_runs(user_id: int, limit: int = 20):
+    """The user's most recent runs, newest first, with their workflow mode."""
+
+    from database.models import AuditEvent
+
+    with SessionLocal() as db:
+        runs = db.scalars(
+            select(AgentRun)
+            .where(AgentRun.user_id == user_id)
+            .order_by(AgentRun.id.desc())
+            .limit(limit)
+        ).all()
+
+        modes = {}
+
+        if runs:
+            started = db.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.user_id == user_id,
+                    AuditEvent.event_type == "workflow_started",
+                    AuditEvent.run_id.in_([run.id for run in runs]),
+                )
+            ).all()
+
+            modes = {
+                event.run_id: (event.detail_json or {}).get("workflow_mode")
+                for event in started
+            }
+
+        return [
+            {
+                "run_id": run.id,
+                "status": run.status,
+                "workflow_mode": modes.get(run.id),
+                "error": run.error,
+                "started_at": run.started_at.isoformat() if run.started_at else None,
+                "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+            }
+            for run in runs
+        ]

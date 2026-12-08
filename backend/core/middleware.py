@@ -98,6 +98,19 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         return response
 
 
+def client_ip(request: Request) -> str:
+    """The caller's IP; trusts X-Forwarded-For only when configured to."""
+
+    if settings.TRUST_PROXY_HEADERS:
+        forwarded = request.headers.get("X-Forwarded-For", "")
+        first = forwarded.split(",")[0].strip()
+
+        if first:
+            return first[:64]
+
+    return request.client.host if request.client else "unknown"
+
+
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """Simple in-memory sliding-window limit per client IP (single process).
 
@@ -131,7 +144,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         bucket, limit, window = self._rule(request)
-        client = request.client.host if request.client else "unknown"
+        client = client_ip(request)
         key = (client, bucket)
         now = time.monotonic()
 

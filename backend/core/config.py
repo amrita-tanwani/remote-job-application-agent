@@ -38,6 +38,10 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
     CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
     RATE_LIMIT_ENABLED: bool = True
+    # Behind the Next.js server (BFF) or a load balancer, key rate limits on
+    # the first X-Forwarded-For address. Only enable when the API is not
+    # reachable directly, or clients could spoof the header.
+    TRUST_PROXY_HEADERS: bool = False
 
     # ------------------------------------------------------------------
     # Agent behaviour

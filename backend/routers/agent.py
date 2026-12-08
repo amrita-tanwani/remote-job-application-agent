@@ -4,7 +4,7 @@ import json
 import logging
 from uuid import uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 
 from agents.runner import get_workflow_state, run_workflow_in_background
@@ -14,6 +14,7 @@ from services.agent_run_repository import (
     create_agent_run,
     get_active_run,
     get_agent_run,
+    list_agent_runs,
 )
 from services.audit_repository import get_audit_events
 from services.preferences_repository import (
@@ -89,6 +90,18 @@ def start_agent_run(
         "thread_id": thread_id,
         "status": "running",
     }
+
+
+@router.get("/runs")
+def list_runs(
+    limit: int = Query(default=20, ge=1, le=100),
+    current_user=Depends(get_current_user),
+):
+    """The user's recent runs (discovery and preparation), newest first."""
+
+    runs = list_agent_runs(current_user["id"], limit=limit)
+
+    return {"total": len(runs), "runs": runs}
 
 
 @router.get("/runs/{run_id}")

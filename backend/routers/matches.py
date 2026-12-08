@@ -2,7 +2,10 @@
 import logging
 from uuid import uuid4
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict
 
 from agents.runner import interrupt_payload, start_workflow
 from core.dependencies import get_current_user
@@ -10,7 +13,11 @@ from services.approval_repository import (
     application_exists,
     get_pending_approval_for_match,
 )
-from services.match_repository import get_user_match, get_user_matches
+from services.match_repository import (
+    get_user_match,
+    get_user_matches,
+    set_match_status,
+)
 from services.preferences_repository import (
     get_user_preferences,
     preferences_to_dict,
@@ -55,6 +62,37 @@ def get_match(match_id: int, current_user=Depends(get_current_user)):
         raise HTTPException(status_code=404, detail="Job match not found.")
 
     return match
+
+
+class MatchStatusUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["new", "shortlisted", "rejected"]
+
+
+@router.patch("/{match_id}")
+def update_match_status(
+    match_id: int,
+    data: MatchStatusUpdate,
+    current_user=Depends(get_current_user),
+):
+    """Shortlist or dismiss a match. Dismissed jobs are not suggested again."""
+
+    user_id = current_user["id"]
+    match = get_user_match(user_id, match_id)
+
+    if match is None:
+        raise HTTPException(status_code=404, detail="Job match not found.")
+
+    if match["status"] == "applied":
+        raise HTTPException(
+            status_code=409,
+            detail="This match already has an application.",
+        )
+
+    set_match_status(match_id, user_id, data.status)
+
+    return get_user_match(user_id, match_id)
 
 
 @router.post("/{match_id}/prepare")
