@@ -4,6 +4,7 @@ service so LangGraph API changes stay contained).
 """
 
 import logging
+import threading
 
 from langgraph.types import Command
 
@@ -75,7 +76,11 @@ def start_workflow(initial_state: dict, thread_id: str, run_id: int | None = Non
     user_id = initial_state["user_id"]
 
     if run_id is None:
-        run_id = create_agent_run(user_id=user_id, thread_id=thread_id)
+        run_id = create_agent_run(
+            user_id=user_id,
+            thread_id=thread_id,
+            workflow_mode=initial_state["workflow_mode"],
+        )
 
     state = {**initial_state, "run_id": run_id, "thread_id": thread_id}
 
@@ -116,8 +121,36 @@ def get_workflow_state(thread_id: str) -> dict:
     return dict(snapshot.values or {})
 
 
+# One decision per paused workflow at a time. A second, concurrent decision
+# (double click, two tabs) is refused instead of racing the first one and
+# marking a successful run as failed. Single process.
+_resume_locks: dict[str, threading.Lock] = {}
+_resume_locks_guard = threading.Lock()
+
+
+class WorkflowBusyError(Exception):
+    pass
+
+
 def resume_workflow(thread_id: str, decision: dict, expected_user_id: int):
     """Resume a paused workflow with Command(resume=decision)."""
+
+    with _resume_locks_guard:
+        lock = _resume_locks.setdefault(thread_id, threading.Lock())
+
+    if not lock.acquire(blocking=False):
+        raise WorkflowBusyError("This approval is already being processed.")
+
+    try:
+        return _resume_workflow(thread_id, decision, expected_user_id)
+    finally:
+        lock.release()
+        with _resume_locks_guard:
+            if _resume_locks.get(thread_id) is lock and not lock.locked():
+                _resume_locks.pop(thread_id, None)
+
+
+def _resume_workflow(thread_id: str, decision: dict, expected_user_id: int):
 
     if not isinstance(decision, dict):
         raise ValueError("Approval response must be a dictionary.")

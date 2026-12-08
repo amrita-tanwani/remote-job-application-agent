@@ -17,23 +17,42 @@ def save_match(
     details: dict | None = None,
     status: str = "new",
 ):
-    """Create or refresh a job match for (user, job, resume)."""
+    """Create or refresh the user's match for a job.
+
+    One match per user and job, whatever the resume: a new resume refreshes
+    the score and keeps the status (a shortlist survives). The same posting
+    seen on another board (same title + company) reuses the earlier match
+    instead of appearing twice.
+    """
 
     with SessionLocal() as db:
 
         existing_match = db.scalar(
-            select(JobMatch).where(
-                JobMatch.user_id == user_id,
-                JobMatch.job_id == job_id,
-                JobMatch.resume_id == resume_id
-            )
+            select(JobMatch)
+            .where(JobMatch.user_id == user_id, JobMatch.job_id == job_id)
+            .order_by(JobMatch.id.desc())
         )
+
+        if existing_match is None:
+            job = db.get(Job, job_id)
+
+            if job is not None and job.content_hash:
+                existing_match = db.scalar(
+                    select(JobMatch)
+                    .join(Job, JobMatch.job_id == Job.id)
+                    .where(
+                        JobMatch.user_id == user_id,
+                        Job.content_hash == job.content_hash,
+                    )
+                    .order_by(JobMatch.id.desc())
+                )
 
         if existing_match:
             if existing_match.status not in DECIDED_STATUSES:
                 existing_match.score = score
                 existing_match.rationale = rationale
                 existing_match.details_json = details
+                existing_match.resume_id = resume_id
                 db.commit()
 
             return existing_match.id
@@ -56,17 +75,28 @@ def save_match(
 
 
 def get_decided_job_ids(user_id: int) -> set[int]:
-    """Jobs the user already rejected or applied to (MATCH-3 feedback)."""
+    """Jobs the user already rejected or applied to (MATCH-3 feedback),
+    including the same posting on other boards (same title + company)."""
 
     with SessionLocal() as db:
-        return set(
-            db.scalars(
-                select(JobMatch.job_id).where(
-                    JobMatch.user_id == user_id,
-                    JobMatch.status.in_(DECIDED_STATUSES),
-                )
-            ).all()
-        )
+        decided = db.execute(
+            select(Job.id, Job.content_hash)
+            .join(JobMatch, JobMatch.job_id == Job.id)
+            .where(
+                JobMatch.user_id == user_id,
+                JobMatch.status.in_(DECIDED_STATUSES),
+            )
+        ).all()
+
+        ids = {row.id for row in decided}
+        hashes = {row.content_hash for row in decided if row.content_hash}
+
+        if hashes:
+            ids |= set(
+                db.scalars(select(Job.id).where(Job.content_hash.in_(hashes))).all()
+            )
+
+        return ids
 
 
 def set_match_status(match_id: int, user_id: int, status: str):

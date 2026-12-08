@@ -12,6 +12,7 @@ from collections import defaultdict, deque
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from core.config import settings
@@ -111,6 +112,15 @@ def client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+_rate_limiters: list = []
+
+
+def prune_rate_limits():
+    """Drop rate-limit keys with no hits left in their window."""
+    for limiter in _rate_limiters:
+        limiter.prune()
+
+
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """Simple in-memory sliding-window limit per client IP (single process).
 
@@ -131,6 +141,15 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         super().__init__(app)
         self.hits: dict[tuple, deque] = defaultdict(deque)
         self.lock = threading.Lock()
+        _rate_limiters.append(self)
+
+    def prune(self):
+        longest = max([rule[3] for rule in self.RULES] + [self.DEFAULT[1]])
+        now = time.monotonic()
+
+        with self.lock:
+            for key in [k for k, v in self.hits.items() if not v or now - v[-1] > longest]:
+                del self.hits[key]
 
     def _rule(self, request: Request):
         for method, prefix, limit, window in self.RULES:
@@ -169,3 +188,86 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             hits.append(now)
 
         return await call_next(request)
+
+
+class BodySizeLimitMiddleware:
+    """Reject request bodies over the limit while they stream in, before
+    the multipart parser spools them (pure ASGI, so nothing is buffered).
+
+    Resume uploads may be up to MAX_UPLOAD_BYTES (5 MB file + form
+    overhead); every other request up to MAX_BODY_BYTES.
+    """
+
+    MAX_UPLOAD_BYTES = 6 * 1024 * 1024
+    MAX_BODY_BYTES = 1 * 1024 * 1024
+
+    def __init__(self, app):
+        self.app = app
+
+    def _limit(self, scope) -> int:
+        if scope.get("method") == "POST" and scope.get("path", "").rstrip("/") == "/api/v1/resumes":
+            return self.MAX_UPLOAD_BYTES
+        return self.MAX_BODY_BYTES
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        limit = self._limit(scope)
+        headers = dict(scope.get("headers") or [])
+        declared = headers.get(b"content-length")
+
+        if declared is not None:
+            try:
+                too_big = int(declared) > limit
+            except ValueError:
+                too_big = True
+
+            if too_big:
+                return await self._reject(scope, receive, send, limit)
+
+        received = 0
+
+        async def limited_receive():
+            nonlocal received
+            message = await receive()
+
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+
+                if received > limit:
+                    raise _BodyTooLarge()
+
+            return message
+
+        started = False
+
+        async def tracked_send(message):
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, tracked_send)
+        except _BodyTooLarge:
+            if not started:
+                await self._reject(scope, receive, send, limit)
+
+    async def _reject(self, scope, receive, send, limit):
+        response = JSONResponse(
+            status_code=413,
+            content={
+                "code": "payload_too_large",
+                "message": f"Request body is larger than {limit // (1024 * 1024)} MB.",
+            },
+        )
+        await response(scope, receive, send)
+
+
+class _BodyTooLarge(StarletteHTTPException):
+    """An HTTPException, so FastAPI's handlers turn it into a clean 413
+    wherever the body is read."""
+
+    def __init__(self):
+        super().__init__(status_code=413, detail="Request body is too large.")

@@ -1,7 +1,8 @@
 """App factory: routers, middleware and exception handlers."""
 
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from http import HTTPStatus
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from core.config import settings
 from core.middleware import (
+    BodySizeLimitMiddleware,
     RateLimitMiddleware,
     RequestContextMiddleware,
     configure_logging,
@@ -36,7 +38,20 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from services.maintenance import maintenance_loop, recover_after_restart
+
+    if settings.CHECK_MIGRATIONS:
+        from database.migrations_check import pending_migration_message
+
+        problem = await asyncio.to_thread(pending_migration_message)
+        if problem:
+            logger.error(problem)
+            raise RuntimeError(problem)
+
     Path(settings.UPLOAD_DIR).mkdir(parents=True, exist_ok=True)
+    await asyncio.to_thread(recover_after_restart)
+    sweeper = asyncio.create_task(maintenance_loop())
+
     logger.info(
         "API started (model=%s, base_url=%s)",
         settings.MODEL_NAME,
@@ -44,6 +59,10 @@ async def lifespan(app: FastAPI):
     )
 
     yield
+
+    sweeper.cancel()
+    with suppress(asyncio.CancelledError):
+        await sweeper
 
     logger.info("API stopped")
 
@@ -71,6 +90,7 @@ app.add_middleware(
     expose_headers=["X-Request-ID"],
 )
 app.add_middleware(RequestContextMiddleware)
+app.add_middleware(BodySizeLimitMiddleware)
 
 
 for router in (

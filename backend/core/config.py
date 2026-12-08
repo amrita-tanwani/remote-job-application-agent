@@ -20,7 +20,10 @@ class Settings(BaseSettings):
 
     LLM_TEMPERATURE: float = 0.2
     LLM_TIMEOUT_SECONDS: float = Field(default=60, gt=0)
-    LLM_MAX_RETRIES: int = Field(default=3, ge=0)
+    LLM_MAX_RETRIES: int = Field(default=2, ge=0)
+    # Total time the matching step may spend on LLM scoring; jobs not
+    # scored by then keep their heuristic score.
+    MATCHING_LLM_BUDGET_SECONDS: float = Field(default=180, gt=0)
 
     # ------------------------------------------------------------------
     # Authentication
@@ -55,6 +58,8 @@ class Settings(BaseSettings):
     CHECKPOINT_DB_PATH: str = "./checkpoints.db"
     CHROMA_PATH: str = "./chroma_db"
     UPLOAD_DIR: str = "uploads/resumes"
+    # Refuse to start when the database is behind the code's migrations.
+    CHECK_MIGRATIONS: bool = True
 
     # ------------------------------------------------------------------
     # API
@@ -70,6 +75,11 @@ class Settings(BaseSettings):
     # Agent behaviour
     # ------------------------------------------------------------------
     APPROVAL_EXPIRY_HOURS: int = Field(default=24, gt=0)
+
+    # A run still "running" after this long is marked failed.
+    RUN_TIMEOUT_MINUTES: int = Field(default=30, gt=0)
+    # How often the background sweep expires approvals and stale runs.
+    MAINTENANCE_INTERVAL_SECONDS: int = Field(default=60, ge=5)
 
     # How many ranked matches to keep per discovery run.
     MATCH_TOP_N: int = Field(default=20, gt=0)

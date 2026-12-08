@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { useParams, useRouter } from "next/navigation"
-import { useMemo, useState } from "react"
+import { useMemo, useRef, useState } from "react"
 import { ArrowLeft, ArrowUpRight, Check, Clock, Loader2, ShieldCheck } from "lucide-react"
 import { toast } from "sonner"
 
@@ -49,7 +49,16 @@ function Editor({ approval }: { approval: Approval }) {
   const [openedAt] = useState(() => Date.now())
   const expiringSoon = expires ? expires.getTime() - openedAt < 3 * 3600_000 : false
 
+  // Same decision + same content = same Idempotency-Key, so a retry or a
+  // double click is answered from the backend's cache, not processed twice.
+  const idempotency = useRef<{ sig: string; key: string } | null>(null)
+  const keyFor = (sig: string) => {
+    if (idempotency.current?.sig !== sig) idempotency.current = { sig, key: crypto.randomUUID() }
+    return idempotency.current.key
+  }
+
   const send = (decision: "approved" | "rejected") => {
+    if (decide.isPending) return
     const edited =
       decision === "approved"
         ? {
@@ -59,7 +68,12 @@ function Editor({ approval }: { approval: Approval }) {
         : undefined
 
     decide.mutate(
-      { id: approval.approval_id, decision, edited, idempotencyKey: crypto.randomUUID() },
+      {
+        id: approval.approval_id,
+        decision,
+        edited,
+        idempotencyKey: keyFor(JSON.stringify({ decision, edited })),
+      },
       {
         onSuccess: (res) => {
           setConfirmReject(false)

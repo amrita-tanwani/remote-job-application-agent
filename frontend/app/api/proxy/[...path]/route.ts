@@ -33,6 +33,38 @@ const BLOCKED = /^auth\/(login|register|refresh|logout)$/
 
 type Context = { params: Promise<{ path: string[] }> }
 
+// Same limits as the backend. The body is buffered (a 401 retry has to
+// resend it), so stop reading as soon as it is too large.
+const MAX_UPLOAD_BYTES = 6 * 1024 * 1024
+const MAX_BODY_BYTES = 1 * 1024 * 1024
+
+async function readCapped(request: NextRequest, limit: number): Promise<ArrayBuffer | null> {
+  const declared = Number(request.headers.get("content-length") ?? "0")
+  if (declared > limit) return null
+  if (!request.body) return new ArrayBuffer(0)
+
+  const reader = request.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > limit) {
+      await reader.cancel().catch(() => undefined)
+      return null
+    }
+    chunks.push(value)
+  }
+  const out = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return out.buffer
+}
+
 async function handle(request: NextRequest, { params }: Context) {
   const { path } = await params
   const joined = path.map(encodeURIComponent).join("/")
@@ -46,7 +78,17 @@ async function handle(request: NextRequest, { params }: Context) {
   }
 
   const target = `${BACKEND_URL}/api/v1/${joined}${request.nextUrl.search}`
-  const body = ["GET", "HEAD"].includes(request.method) ? undefined : await request.arrayBuffer()
+  let body: ArrayBuffer | undefined
+  if (!["GET", "HEAD"].includes(request.method)) {
+    const limit = request.method === "POST" && joined === "resumes" ? MAX_UPLOAD_BYTES : MAX_BODY_BYTES
+    body = (await readCapped(request, limit)) ?? undefined
+    if (!body) {
+      return NextResponse.json(
+        { code: "payload_too_large", message: `The request is larger than ${limit / 1024 / 1024} MB.` },
+        { status: 413 },
+      )
+    }
+  }
 
   const baseHeaders: Record<string, string> = forwardedHeaders(request)
   for (const name of REQUEST_HEADERS) {

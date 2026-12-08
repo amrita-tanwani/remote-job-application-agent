@@ -429,3 +429,32 @@ def get_user_approvals(
         db.commit()
 
         return approvals
+
+
+def expire_due_approvals() -> list[dict]:
+    """HITL-3 in the background: expire every pending approval past its
+    deadline. Returns [{approval_id, user_id, thread_id}] of those changed."""
+
+    now = get_current_time()
+
+    with SessionLocal() as db:
+        due = db.scalars(
+            select(Approval).where(
+                Approval.status == "pending",
+                Approval.expires_at <= now,
+            )
+        ).all()
+
+        expired = []
+
+        for approval in due:
+            if _expire_if_needed(approval, now):
+                expired.append({
+                    "approval_id": approval.id,
+                    "user_id": approval.user_id,
+                    "thread_id": approval.thread_id,
+                })
+
+        db.commit()
+
+        return expired

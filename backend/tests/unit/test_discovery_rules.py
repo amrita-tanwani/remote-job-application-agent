@@ -142,3 +142,32 @@ def test_heuristic_penalises_senior_roles_for_juniors():
     senior = {"title": "Senior Backend Developer", "description": "Python FastAPI"}
 
     assert heuristic_score(profile, job, 0.5)["score"] > heuristic_score(profile, senior, 0.5)["score"]
+
+
+def test_titles_match_by_role_family():
+    prefs = ["Freelance Full-Stack Developer", "IT and AI Automation"]
+    m = lambda title: title_matches_preferences(title, prefs)
+
+    # Full-stack accepts its neighbours.
+    assert m("Full-Stack Developer")
+    assert m("Senior Backend Engineer (Python)")
+    assert m("Frontend Engineer - React")
+    assert m("Software Engineer")
+    assert m("Web Developer")
+    # AI automation accepts AI and automation engineering roles.
+    assert m("AI Automation Engineer")
+    assert m("Machine Learning Engineer")
+    assert m("LLM Engineer")
+    assert m("Workflow Automation Specialist")
+    # Not technical roles, even with a matching word.
+    assert not m("Product Manager - AI Stockbroking")
+    assert not m("Product Marketeer (AI/SaaS)")
+    assert not m("AI Trainer")
+    assert not m("Customer Success Manager")
+    assert not m("Account Executive")
+    assert not m("Staff Accountant")
+
+
+def test_python_preference_accepts_backend_roles():
+    assert title_matches_preferences("Senior Backend Engineer", ["Python Developer"])
+    assert not title_matches_preferences("Java Sales Lead", ["Python Developer"])

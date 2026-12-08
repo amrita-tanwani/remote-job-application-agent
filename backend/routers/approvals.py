@@ -1,10 +1,12 @@
 
 import logging
 import threading
+import time
+from collections import OrderedDict
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 
-from agents.runner import interrupt_payload, resume_workflow
+from agents.runner import WorkflowBusyError, interrupt_payload, resume_workflow
 from core.dependencies import get_current_user
 from schemas.approval import ApprovalDecision
 from services.approval_repository import get_approval, get_user_approvals
@@ -17,9 +19,35 @@ router = APIRouter(
 
 logger = logging.getLogger(__name__)
 
-# Idempotency-Key -> response (single process, v1).
-_idempotency_cache: dict[tuple[int, int, str], dict] = {}
+# Idempotency-Key -> (stored_at, response). Single process, v1. Bounded by
+# age and size so it can't grow without limit.
+IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60
+IDEMPOTENCY_MAX_ENTRIES = 10_000
+_idempotency_cache: "OrderedDict[tuple[int, int, str], tuple[float, dict]]" = OrderedDict()
 _idempotency_lock = threading.Lock()
+
+
+def prune_idempotency_cache():
+    cutoff = time.monotonic() - IDEMPOTENCY_TTL_SECONDS
+
+    with _idempotency_lock:
+        while _idempotency_cache:
+            key, (stored_at, _) = next(iter(_idempotency_cache.items()))
+
+            if stored_at >= cutoff and len(_idempotency_cache) <= IDEMPOTENCY_MAX_ENTRIES:
+                break
+
+            _idempotency_cache.popitem(last=False)
+
+
+def _cached_response(key):
+    with _idempotency_lock:
+        entry = _idempotency_cache.get(key)
+
+    if entry and entry[0] >= time.monotonic() - IDEMPOTENCY_TTL_SECONDS:
+        return entry[1]
+
+    return None
 
 
 @router.get("")
@@ -68,9 +96,10 @@ def decide_approval(
     cache_key = (user_id, approval_id, idempotency_key) if idempotency_key else None
 
     if cache_key:
-        with _idempotency_lock:
-            if cache_key in _idempotency_cache:
-                return _idempotency_cache[cache_key]
+        cached = _cached_response(cache_key)
+
+        if cached is not None:
+            return cached
 
     approval = get_approval(approval_id, user_id)
 
@@ -92,6 +121,9 @@ def decide_approval(
             decision=decision.model_dump(exclude_none=True),
             expected_user_id=user_id
         )
+
+    except WorkflowBusyError as error:
+        raise HTTPException(status_code=409, detail=str(error))
 
     except PermissionError:
         raise HTTPException(
@@ -125,6 +157,8 @@ def decide_approval(
 
     if cache_key:
         with _idempotency_lock:
-            _idempotency_cache[cache_key] = response
+            _idempotency_cache[cache_key] = (time.monotonic(), response)
+
+        prune_idempotency_cache()
 
     return response

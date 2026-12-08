@@ -1,7 +1,9 @@
 
+import logging
 from datetime import datetime, timezone
+from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from database.connection import SessionLocal
 from database.models import User, RefreshToken
@@ -13,6 +15,9 @@ from services.security import (
     create_refresh_token,
     hash_refresh_token,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 def get_current_time():
@@ -74,8 +79,16 @@ def authenticate_user(email: str, password: str):
         }
 
 
-def issue_tokens(user_id: int):
-    """Create access and refresh tokens for a user."""
+# A rotated token presented again within this window is treated as a
+# harmless race (two tabs, a retried request), not theft.
+REUSE_GRACE_SECONDS = 60
+
+
+def issue_tokens(user_id: int, family_id: str | None = None):
+    """Create access and refresh tokens for a user.
+
+    A new sign-in starts a new token family; rotation keeps the family.
+    """
 
     access_token = create_access_token(user_id)
 
@@ -85,6 +98,7 @@ def issue_tokens(user_id: int):
         refresh_record = RefreshToken(
             user_id=user_id,
             token_hash=token_hash,
+            family_id=family_id or str(uuid4()),
             expires_at=expires_at,
         )
 
@@ -98,24 +112,68 @@ def issue_tokens(user_id: int):
     }
 
 
+def _revoke_family(db, record: RefreshToken, now, reason: str):
+    """Revoke every live token of the record's family (or of the user, for
+    tokens issued before families existed)."""
+
+    condition = (
+        RefreshToken.family_id == record.family_id
+        if record.family_id
+        else RefreshToken.user_id == record.user_id
+    )
+
+    return db.execute(
+        update(RefreshToken)
+        .where(condition, RefreshToken.revoked_at.is_(None))
+        .values(revoked_at=now, revoked_reason=reason)
+    ).rowcount
+
+
+def _claim(db, record_id: int, now, reason: str) -> bool:
+    """Atomically revoke one token. False if someone else got there first.
+
+    A conditional UPDATE works on SQLite, where SELECT ... FOR UPDATE is a
+    no-op.
+    """
+
+    return db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.id == record_id, RefreshToken.revoked_at.is_(None))
+        .values(revoked_at=now, revoked_reason=reason)
+    ).rowcount == 1
+
+
 def rotate_refresh_token(raw_token: str):
-    """Revoke an old refresh token and issue a new token pair."""
+    """Revoke an old refresh token and issue a new token pair.
+
+    Reuse detection: presenting a token that was already rotated (outside a
+    short grace window) means it was copied. The whole family is revoked, so
+    both the thief and the user must sign in again.
+    """
 
     old_token_hash = hash_refresh_token(raw_token)
+    now = get_current_time()
 
     with SessionLocal() as db:
         old_record = db.scalar(
-            select(RefreshToken)
-            .where(RefreshToken.token_hash == old_token_hash)
-            .with_for_update()
+            select(RefreshToken).where(RefreshToken.token_hash == old_token_hash)
         )
 
         if not old_record:
             return None
 
-        now = get_current_time()
-
         if old_record.revoked_at is not None:
+            age = (now - old_record.revoked_at).total_seconds()
+
+            if old_record.revoked_reason == "rotated" and age > REUSE_GRACE_SECONDS:
+                revoked = _revoke_family(db, old_record, now, "reuse_detected")
+                db.commit()
+                logger.warning(
+                    "Refresh token reuse detected for user %s; revoked %d tokens",
+                    old_record.user_id,
+                    revoked,
+                )
+
             return None
 
         if old_record.expires_at <= now:
@@ -126,29 +184,25 @@ def rotate_refresh_token(raw_token: str):
         if not user or not user.is_active:
             return None
 
-        # Revoke the previous refresh token.
-        old_record.revoked_at = now
+        if not _claim(db, old_record.id, now, "rotated"):
+            # A concurrent request rotated it a moment ago.
+            db.rollback()
+            return None
 
-        # Create a replacement refresh token.
-        new_raw_token, new_token_hash, new_expires_at = (
-            create_refresh_token()
-        )
+        new_raw_token, new_token_hash, new_expires_at = create_refresh_token()
 
-        new_record = RefreshToken(
+        db.add(RefreshToken(
             user_id=user.id,
             token_hash=new_token_hash,
+            family_id=old_record.family_id or str(uuid4()),
             expires_at=new_expires_at,
-        )
+        ))
 
-        db.add(new_record)
-
-        # Both changes are committed together.
+        # Revoke and replace in one transaction.
         db.commit()
 
-        new_access_token = create_access_token(user.id)
-
         return {
-            "access_token": new_access_token,
+            "access_token": create_access_token(user.id),
             "refresh_token": new_raw_token,
             "token_type": "bearer",
         }
@@ -161,14 +215,12 @@ def revoke_refresh_token(raw_token: str):
 
     with SessionLocal() as db:
         record = db.scalar(
-            select(RefreshToken)
-            .where(RefreshToken.token_hash == token_hash)
+            select(RefreshToken).where(RefreshToken.token_hash == token_hash)
         )
 
-        if not record or record.revoked_at is not None:
+        if not record or not _claim(db, record.id, get_current_time(), "logout"):
             return False
 
-        record.revoked_at = get_current_time()
         db.commit()
 
         return True

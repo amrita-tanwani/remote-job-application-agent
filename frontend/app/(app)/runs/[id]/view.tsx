@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { useParams } from "next/navigation"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { ArrowLeft, ArrowRight, Check, Loader2, X } from "lucide-react"
 
@@ -81,8 +81,37 @@ function statsFor(agent: string, steps: Step[]) {
   return (done?.detail?.stats ?? null) as Record<string, unknown> | null
 }
 
+/** Say which filter emptied the search and what to change. */
+function filterAdvice(stats: DiscoveryStats): { text: string; href: string; cta: string } | null {
+  const filtered = stats.filtered_out ?? {}
+  const unique = stats.unique ?? 0
+  if (!unique || (stats.candidates ?? 0) >= 10) return null
+  const [top, count] = Object.entries(filtered).sort((a, b) => b[1] - a[1])[0] ?? []
+  if (!top || count < unique * 0.5) return null
+  if (top === "title")
+    return {
+      text: "Most jobs didn't match your target titles. Use role names employers post, like \"Backend Developer\" or \"AI Engineer\", rather than resume headings.",
+      href: "/preferences",
+      cta: "Edit titles",
+    }
+  if (top === "seniority")
+    return {
+      text: "Most matching jobs were above your seniority. Widen the level if you're open to it.",
+      href: "/preferences",
+      cta: "Edit seniority",
+    }
+  if (top === "location")
+    return {
+      text: `Most matching jobs are office-based or not open to ${stats.candidate_country ?? "your country"}. Check the country on your resume profile.`,
+      href: "/resume",
+      cta: "Check profile",
+    }
+  return null
+}
+
 function DiscoveryPanel({ stats }: { stats: DiscoveryStats }) {
   const filtered = stats.filtered_out ?? {}
+  const advice = filterAdvice(stats)
   return (
     <Panel title="Discovery" description={stats.candidate_country ? `Remote eligibility checked for ${stats.candidate_country}.` : undefined}>
       <div className="grid grid-cols-2 gap-6 sm:grid-cols-4">
@@ -98,6 +127,14 @@ function DiscoveryPanel({ stats }: { stats: DiscoveryStats }) {
               {k.replace(/_/g, " ")} · {v}
             </Tag>
           ))}
+        </div>
+      )}
+      {advice && (
+        <div className="mt-5 flex flex-col gap-3 rounded-md border border-border bg-muted/50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-[13px] leading-relaxed text-muted-foreground">{advice.text}</p>
+          <Link href={advice.href} className={cn(buttonVariants({ variant: "outline", size: "sm" }), "shrink-0")}>
+            {advice.cta} <ArrowRight />
+          </Link>
         </div>
       )}
       {stats.sources && (
@@ -129,14 +166,24 @@ export default function RunDetailView() {
   const [streamError, setStreamError] = useState<string | null>(null)
   const status = run.data?.status
 
+  // Live progress. The stream can end early (server time limit, a proxy
+  // cutting idle connections, a network blip): reconnect while the run is
+  // still running. useRun also polls as a fallback.
+  const [attempt, setAttempt] = useState(0)
+  const seenRef = useRef<{ runId: number; ids: Set<number>; steps: Step[] }>({ runId, ids: new Set(), steps: [] })
+
   useEffect(() => {
     if (status !== "running") return
-    const seen = new Set<number>()
-    const collected: Step[] = []
+    if (seenRef.current.runId !== runId) seenRef.current = { runId, ids: new Set(), steps: [] }
+    const seen = seenRef.current
+    let finished = false
+    let closed = false
+    let retry: ReturnType<typeof setTimeout> | undefined
     const stop = streamEvents(
       `agent/runs/${runId}/events`,
       (event, data) => {
         if (event === "run_finished") {
+          finished = true
           qc.invalidateQueries({ queryKey: keys.run(runId) })
           qc.invalidateQueries({ queryKey: keys.runs })
           qc.invalidateQueries({ queryKey: ["matches"] })
@@ -144,24 +191,32 @@ export default function RunDetailView() {
           return
         }
         const e = data as AuditEvent
-        if (!e || typeof e.id !== "number" || seen.has(e.id)) return
-        seen.add(e.id)
-        collected.push({
+        if (!e || typeof e.id !== "number" || seen.ids.has(e.id)) return
+        seen.ids.add(e.id)
+        seen.steps.push({
           id: e.id,
           event_type: e.event_type,
           agent: (e.detail?.agent as string) ?? null,
           detail: e.detail,
           created_at: e.created_at,
         })
-        setLive([...collected])
+        setLive([...seen.steps])
+        setStreamError(null)
       },
       (error) => {
-        if (error) setStreamError(error.message)
+        if (closed) return
         qc.invalidateQueries({ queryKey: keys.run(runId) })
+        if (finished) return
+        if (error) setStreamError(error.message)
+        retry = setTimeout(() => setAttempt((n) => n + 1), error ? 5000 : 1000)
       },
     )
-    return stop
-  }, [status, runId, qc])
+    return () => {
+      closed = true
+      clearTimeout(retry)
+      stop()
+    }
+  }, [status, runId, qc, attempt])
 
   const steps: Step[] = useMemo(() => {
     const base = run.data?.steps ?? []
@@ -193,8 +248,11 @@ export default function RunDetailView() {
   return (
     <div className="space-y-8">
       <div>
-        <Link href="/runs" className="inline-flex items-center gap-1.5 font-mono text-xs text-muted-foreground uppercase hover:text-foreground">
-          <ArrowLeft className="size-3.5" /> All searches
+        <Link
+          href={mode === "prepare" ? "/activity" : "/runs"}
+          className="inline-flex items-center gap-1.5 font-mono text-xs text-muted-foreground uppercase hover:text-foreground"
+        >
+          <ArrowLeft className="size-3.5" /> {mode === "prepare" ? "Audit log" : "All searches"}
         </Link>
         <div className="mt-4 flex flex-col gap-4 border-b border-border pb-7 md:flex-row md:items-end md:justify-between">
           <div>
@@ -266,7 +324,7 @@ export default function RunDetailView() {
         </div>
       )}
       {streamError && data.status === "running" && (
-        <p className="text-sm text-muted-foreground">Live updates paused ({streamError}). Refresh to try again.</p>
+        <p className="text-sm text-muted-foreground">Live updates interrupted ({streamError}). Reconnecting…</p>
       )}
 
       <div className="grid items-start gap-6 lg:grid-cols-[1fr_380px]">

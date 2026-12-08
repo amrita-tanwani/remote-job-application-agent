@@ -10,7 +10,7 @@ Cannot call apply tools.
 """
 
 import logging
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 
 from core.config import settings
 from services.job_repository import get_jobs_by_ids
@@ -113,11 +113,30 @@ def matching_agent(state: dict) -> dict:
             )
             return None
 
+    assessments = []
+    llm_timed_out = 0
+
     if llm_top:
-        with ThreadPoolExecutor(max_workers=4) as executor:
-            assessments = list(executor.map(assess, llm_top))
-    else:
-        assessments = []
+        # One budget for the whole step, so a slow provider can't hold the
+        # run for (jobs x timeout x retries).
+        executor = ThreadPoolExecutor(max_workers=4)
+        futures = [executor.submit(assess, item) for item in llm_top]
+        done, _ = wait(futures, timeout=settings.MATCHING_LLM_BUDGET_SECONDS)
+
+        for future in futures:
+            if future in done:
+                assessments.append(future.result())
+            else:
+                llm_timed_out += 1
+                assessments.append(None)
+
+        executor.shutdown(wait=False, cancel_futures=True)
+
+        if llm_timed_out:
+            logger.warning(
+                "LLM scoring budget reached; %d jobs keep heuristic scores",
+                llm_timed_out,
+            )
 
     for item, assessment in zip(llm_top, assessments):
         item["llm"] = assessment
@@ -171,6 +190,7 @@ def matching_agent(state: dict) -> dict:
     scored = scored[:settings.MATCH_TOP_N]
 
     matches = []
+    seen_matches = set()
 
     for item in scored:
         match_id = save_match(
@@ -182,6 +202,10 @@ def matching_agent(state: dict) -> dict:
             details=item["details"],
         )
 
+        if match_id in seen_matches:
+            continue  # same posting from two boards
+
+        seen_matches.add(match_id)
         matches.append({
             "match_id": match_id,
             "job_id": item["ref"]["db_job_id"],
@@ -195,6 +219,7 @@ def matching_agent(state: dict) -> dict:
         "skipped_already_decided": len(job_refs) - len(refs),
         "llm_scored": len(llm_top) - llm_failures,
         "llm_failures": llm_failures,
+        "llm_timed_out": llm_timed_out,
         "saved_matches": len(matches),
     }
 

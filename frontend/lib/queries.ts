@@ -63,7 +63,9 @@ export const usePreferences = () =>
 export const useRuns = () =>
   useQuery({
     queryKey: keys.runs,
-    queryFn: () => api<{ total: number; runs: RunSummary[] }>("agent/runs?limit=20"),
+    // Job searches only. Drafting an application is also a workflow run,
+    // but it belongs to approvals, not to this list.
+    queryFn: () => api<{ total: number; runs: RunSummary[] }>("agent/runs?limit=20&mode=discover"),
     refetchInterval: (q) => (q.state.data?.runs.some((r) => r.status === "running") ? 4000 : false),
   })
 
@@ -72,6 +74,8 @@ export const useRun = (id: number | null) =>
     queryKey: keys.run(id ?? 0),
     queryFn: () => api<RunDetail>(`agent/runs/${id}`),
     enabled: id != null,
+    // Fallback while running, in case the live stream is cut by a proxy.
+    refetchInterval: (query) => (query.state.data?.status === "running" ? 5000 : false),
   })
 
 export const useMatches = (status?: string) =>
@@ -236,6 +240,9 @@ export function useDecide() {
       qc.invalidateQueries({ queryKey: ["approvals"] })
       qc.invalidateQueries({ queryKey: ["applications"] })
       qc.invalidateQueries({ queryKey: ["matches"] })
+      // Match detail pages show the approval/application state too.
+      qc.invalidateQueries({ queryKey: ["match"] })
+      qc.invalidateQueries({ queryKey: keys.runs })
     },
   })
 }

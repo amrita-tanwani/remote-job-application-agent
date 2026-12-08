@@ -1,5 +1,6 @@
 
 import asyncio
+from typing import Literal
 import json
 import logging
 from uuid import uuid4
@@ -11,8 +12,7 @@ from agents.runner import get_workflow_state, run_workflow_in_background
 from core.dependencies import get_current_user
 from services.agent_run_repository import (
     TERMINAL_STATUSES,
-    create_agent_run,
-    get_active_run,
+    create_agent_run_if_idle,
     get_agent_run,
     list_agent_runs,
 )
@@ -58,16 +58,14 @@ def start_agent_run(
             detail="Please save your job preferences before starting a job search."
         )
 
-    active = get_active_run(user_id)
+    thread_id = str(uuid4())
+    run_id, active = create_agent_run_if_idle(user_id=user_id, thread_id=thread_id)
 
     if active is not None:
         raise HTTPException(
             status_code=409,
             detail=f"A job search is already running (run_id={active.id})."
         )
-
-    thread_id = str(uuid4())
-    run_id = create_agent_run(user_id=user_id, thread_id=thread_id)
 
     initial_state = {
         "user_id": user_id,
@@ -95,11 +93,15 @@ def start_agent_run(
 @router.get("/runs")
 def list_runs(
     limit: int = Query(default=20, ge=1, le=100),
+    mode: Literal["discover", "prepare"] | None = Query(
+        default=None,
+        description="discover = job searches, prepare = application drafts; omit for both",
+    ),
     current_user=Depends(get_current_user),
 ):
-    """The user's recent runs (discovery and preparation), newest first."""
+    """The user's recent runs, newest first."""
 
-    runs = list_agent_runs(current_user["id"], limit=limit)
+    runs = list_agent_runs(current_user["id"], limit=limit, workflow_mode=mode)
 
     return {"total": len(runs), "runs": runs}
 

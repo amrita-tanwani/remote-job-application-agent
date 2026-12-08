@@ -1,4 +1,5 @@
 
+import zipfile
 from pathlib import Path
 
 from pypdf import PdfReader
@@ -9,6 +10,30 @@ from docx import Document
 # Resumes are short. Bound the work a crafted file can cause.
 MAX_PDF_PAGES = 10
 MAX_TEXT_CHARS = 100_000
+# A DOCX is a zip. Check the declared sizes before python-docx inflates it.
+MAX_DOCX_UNCOMPRESSED = 30 * 1024 * 1024
+MAX_DOCX_ENTRIES = 1_000
+MAX_DOCX_RATIO = 200
+
+
+def _check_docx_archive(path: Path):
+    try:
+        with zipfile.ZipFile(path) as archive:
+            entries = archive.infolist()
+    except zipfile.BadZipFile as error:
+        raise ValueError("The DOCX file could not be read.") from error
+
+    if len(entries) > MAX_DOCX_ENTRIES:
+        raise ValueError("The DOCX file has too many parts.")
+
+    total = sum(entry.file_size for entry in entries)
+
+    if total > MAX_DOCX_UNCOMPRESSED:
+        raise ValueError("The DOCX file is too large once unpacked.")
+
+    for entry in entries:
+        if entry.compress_size and entry.file_size / entry.compress_size > MAX_DOCX_RATIO and entry.file_size > 1024 * 1024:
+            raise ValueError("The DOCX file looks malformed.")
 
 
 def extract_resume_text(file_path: str) -> str:
@@ -54,7 +79,12 @@ def extract_resume_text(file_path: str) -> str:
         extracted_text = "\n".join(text_parts)
 
     elif extension == ".docx":
-        document = Document(str(path))
+        _check_docx_archive(path)
+
+        try:
+            document = Document(str(path))
+        except Exception as error:  # noqa: BLE001 - corrupt package
+            raise ValueError("The DOCX file could not be read.") from error
 
         text_parts = []
 

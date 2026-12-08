@@ -44,6 +44,9 @@ uv run python -m scripts.check_llm
 | `GREENHOUSE_BOARDS`, `LEVER_SITES` | empty | Extra company boards, comma separated |
 | `TRUST_PROXY_HEADERS` | `false` | Rate-limit by `X-Forwarded-For` (enable behind the Next.js frontend) |
 | `LOGIN_MAX_FAILURES` / `LOGIN_FAILURE_WINDOW_MINUTES` | `5` / `15` | Lock an account's sign-in after this many wrong passwords in the window (429) |
+| `RUN_TIMEOUT_MINUTES` | `30` | A run still running after this long is marked failed |
+| `MAINTENANCE_INTERVAL_SECONDS` | `60` | Background sweep: expires approvals (and deletes their paused workflow), fails stale runs, trims caches |
+| `MATCHING_LLM_BUDGET_SECONDS` | `180` | Total time for AI scoring in one search; unscored jobs keep the heuristic score |
 
 See `.env.example` for the full list.
 

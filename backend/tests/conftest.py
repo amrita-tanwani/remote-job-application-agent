@@ -28,6 +28,8 @@ os.environ.update({
     "UPLOAD_DIR": str(_TMP / "uploads"),
     "RATE_LIMIT_ENABLED": "false",
     "LLM_MAX_RETRIES": "0",
+    # The test DB is built with create_all, not Alembic.
+    "CHECK_MIGRATIONS": "false",
 })
 
 from database.connection import Base, SessionLocal, engine  # noqa: E402

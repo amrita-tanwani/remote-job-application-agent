@@ -24,7 +24,7 @@ export default function RunsView() {
       <PageHeader
         eyebrow="Agent"
         title="Job searches"
-        description="Each search fetches fresh jobs from seven remote boards, filters them with your preferences and ranks what's left. Drafting an application also runs as a short workflow."
+        description="Each search fetches fresh jobs from seven remote boards, filters them with your preferences and ranks what's left."
         actions={missing.length === 0 ? <StartRunButton /> : null}
       />
 
@@ -54,8 +54,8 @@ export default function RunsView() {
         />
       ) : (
         <div className="overflow-hidden rounded-lg border border-border bg-card">
-          <div className="hidden grid-cols-[80px_1fr_160px_120px_100px] gap-4 border-b border-border px-5 py-2.5 sm:grid">
-            {["Run", "Type", "Status", "Started", "Took"].map((h) => (
+          <div className="hidden grid-cols-[1fr_160px_120px_100px] gap-4 border-b border-border px-5 py-2.5 sm:grid">
+            {["Search", "Status", "Started", "Took"].map((h) => (
               <span key={h} className="eyebrow text-[10px]">
                 {h}
               </span>
@@ -66,11 +66,10 @@ export default function RunsView() {
               <li key={r.run_id}>
                 <Link
                   href={`/runs/${r.run_id}`}
-                  className="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 px-5 py-3.5 transition-colors hover:bg-muted/50 sm:grid-cols-[80px_1fr_160px_120px_100px]"
+                  className="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 px-5 py-3.5 transition-colors hover:bg-muted/50 sm:grid-cols-[1fr_160px_120px_100px]"
                 >
-                  <span className="font-mono text-[13px]">#{r.run_id}</span>
-                  <span className="text-[14px] sm:order-none">
-                    {r.workflow_mode === "prepare" ? "Draft application" : "Job search"}
+                  <span className="min-w-0">
+                    <span className="font-mono text-[13px]">#{r.run_id}</span>
                     {r.error && (
                       <span className="block truncate text-xs text-destructive">{r.error}</span>
                     )}

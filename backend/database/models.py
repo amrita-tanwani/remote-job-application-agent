@@ -11,6 +11,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    Index,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -39,11 +40,20 @@ class RefreshToken(Base):
     user_id: Mapped[int] = mapped_column(
         ForeignKey("users.id"), nullable=False
     )
-    token_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    token_hash: Mapped[str] = mapped_column(
+        String(255), nullable=False, unique=True, index=True
+    )
+    # Tokens from one sign-in share a family; reuse of a rotated token
+    # revokes the whole family.
+    family_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True, index=True
+    )
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=True
     )
+    # rotated | logout | reuse_detected | account
+    revoked_reason: Mapped[str | None] = mapped_column(String(20), nullable=True)
 
 
 # 3. Resumes
@@ -95,7 +105,9 @@ class Job(Base):
     remote_scope: Mapped[str | None] = mapped_column(String(255), nullable=True)
     salary_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     posted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    content_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    content_hash: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, index=True
+    )
 
     __table_args__ = (
         UniqueConstraint("source", "source_job_id"),
@@ -105,6 +117,9 @@ class Job(Base):
 # 6. Job Matches
 class JobMatch(Base):
     __tablename__ = "job_matches"
+    __table_args__ = (
+        Index("ix_job_matches_user_job", "user_id", "job_id"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     user_id: Mapped[int] = mapped_column(
@@ -195,6 +210,10 @@ class AgentRun(Base):
         ForeignKey("users.id"), nullable=False
     )
     thread_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    # "discover" (job search) or "prepare" (drafting one application).
+    workflow_mode: Mapped[str | None] = mapped_column(
+        String(20), nullable=True, index=True
+    )
     status: Mapped[str] = mapped_column(String(50), nullable=False)
     started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     finished_at: Mapped[datetime | None] = mapped_column(

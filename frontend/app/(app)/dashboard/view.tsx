@@ -106,7 +106,7 @@ export default function DashboardPage() {
   const submitted = apps.data?.applications.filter((a) => a.status === "submitted").length
 
   const setupLoading = resume.isLoading || prefs.isLoading || runs.isLoading
-  const hasRun = (runs.data?.runs ?? []).some((r) => r.workflow_mode === "discover")
+  const hasRun = (runs.data?.runs.length ?? 0) > 0
   const needsSetup = !setupLoading && (!resume.data || !prefs.data || !hasRun)
 
   return (
@@ -230,7 +230,6 @@ export default function DashboardPage() {
             ) : (
               <ul className="divide-y divide-border">
                 {(runs.data?.runs ?? [])
-                  .filter((r) => r.workflow_mode !== "prepare")
                   .slice(0, 4)
                   .map((r) => (
                     <li key={r.run_id}>
@@ -246,7 +245,7 @@ export default function DashboardPage() {
                       </Link>
                     </li>
                   ))}
-                {(runs.data?.runs ?? []).filter((r) => r.workflow_mode !== "prepare").length === 0 && (
+                {(runs.data?.runs ?? []).length === 0 && (
                   <li className="px-5 py-6 text-sm text-muted-foreground">No searches yet.</li>
                 )}
               </ul>

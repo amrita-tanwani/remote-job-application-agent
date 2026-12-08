@@ -37,7 +37,7 @@ export type Preferences = {
   daily_cap: number
 }
 
-export type RunStatus = "running" | "completed" | "failed" | "waiting_for_approval"
+export type RunStatus = "running" | "completed" | "failed" | "waiting_for_approval" | "expired"
 
 export type RunSummary = {
   run_id: number

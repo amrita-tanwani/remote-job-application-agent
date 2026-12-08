@@ -316,65 +316,155 @@ SENIORITY_WORDS = {
     "staff", "intern", "entry", "level", "entry-level", "mid", "mid-level",
 }
 
+# Words that describe the arrangement, not the role.
+TITLE_NOISE_WORDS = {
+    "freelance", "freelancer", "contract", "contractor", "remote",
+    "part-time", "full-time", "temporary", "self-employed", "independent",
+}
+
 EXCLUDED_ROLE_TERMS = [
     "developer relations", "developer advocate", "developer evangelist",
     "ai marketer", "ai marketing", "ads reviewer", "content reviewer",
     "copywriter", "linguist", "ai trainer", "data annotator",
+    "ai tutor", "ai writer", "rater",
+]
+
+# Role families. A preference and a job match when they share a family
+# (or an adjacent one). Phrases are matched on word boundaries.
+ROLE_FAMILIES = {
+    "backend": [
+        "backend", "back-end", "back end", "server-side", "api developer",
+        "api engineer", "python", "django", "fastapi", "flask", "node.js",
+        "nodejs", "node", "golang", "go developer", "ruby", "rails",
+        "php", "laravel", "java", "spring", ".net", "c#",
+    ],
+    "frontend": [
+        "frontend", "front-end", "front end", "react", "vue", "angular",
+        "next.js", "nextjs", "ui engineer", "ui developer", "javascript",
+        "typescript",
+    ],
+    "fullstack": ["full stack", "full-stack", "fullstack", "mern", "mean"],
+    "software": [
+        "software engineer", "software developer", "software engineering",
+        "software development", "application developer", "web developer",
+        "web engineer", "programmer", "sde", "product engineer",
+    ],
+    "ai": [
+        "ai", "a.i.", "artificial intelligence", "machine learning", "ml",
+        "llm", "llms", "genai", "gen ai", "generative ai", "nlp",
+        "deep learning", "computer vision", "prompt engineer", "mlops",
+        "reinforcement learning", "agentic", "ai agents",
+        "rag",
+    ],
+    "automation": [
+        "automation", "automations", "rpa", "workflow", "integration engineer",
+        "integrations engineer", "integration developer", "no-code", "low-code",
+        "zapier", "n8n", "make.com",
+    ],
+    "data": [
+        "data analyst", "data scientist", "data engineer", "data engineering",
+        "analytics engineer", "bi developer", "business intelligence",
+        "data science", "analytics",
+    ],
+    "devops": [
+        "devops", "sre", "site reliability", "platform engineer",
+        "cloud engineer", "infrastructure engineer", "kubernetes",
+    ],
+    "mobile": [
+        "mobile", "ios", "android", "flutter", "react native", "swift",
+        "kotlin",
+    ],
+    "qa": [
+        "qa", "quality assurance", "test engineer", "sdet", "test automation",
+        "tester",
+    ],
+}
+
+# Which job families satisfy a preference family.
+ADJACENT_FAMILIES = {
+    "fullstack": {"fullstack", "backend", "frontend", "software"},
+    "backend": {"backend", "fullstack", "software"},
+    "frontend": {"frontend", "fullstack", "software"},
+    "software": {"software", "backend", "frontend", "fullstack"},
+    "ai": {"ai", "automation"},
+    "automation": {"automation", "ai"},
+}
+
+# A job title must name a hands-on technical role to count for a family.
+# This keeps out "AI Product Manager", "React Recruiter" and the like.
+ROLE_NOUNS = [
+    "engineer", "engineering", "developer", "development", "dev",
+    "programmer", "architect", "scientist", "specialist", "sde", "sre",
+    "devops", "analyst", "intern", "internship", "trainee", "consultant",
+    "technician", "expert", "builder", "coder", "lead", "tester", "qa",
+    "researcher", "mlops", "devsecops",
+]
+NON_TECH_ROLE_TERMS = [
+    "recruiter", "recruiting", "talent", "sales", "account executive",
+    "marketing", "marketer", "product manager", "project manager",
+    "customer success", "support specialist", "writer", "designer",
+    "hr ", "human resources", "operations manager", "business development",
 ]
 
 
-def get_title_keywords(preferred_title):
-    title = str(preferred_title or "").lower().strip()
+def _clean_title(title) -> str:
+    words = str(title or "").lower().replace("/", " ").split()
+    return " ".join(w for w in words if w.strip("()[],") not in TITLE_NOISE_WORDS)
 
-    if not title:
-        return []
 
-    if "python" in title:
-        return ["python"]
+def title_families(title) -> set[str]:
+    text = _clean_title(title)
+    return {
+        family for family, terms in ROLE_FAMILIES.items()
+        if contains_term(text, terms)
+    }
 
-    if "backend" in title or "back-end" in title:
-        return ["backend", "back-end", "back end", "server-side",
-                "full-stack", "full stack", "api engineer"]
 
-    if any(term in title for term in [
-        "artificial intelligence", "machine learning", "ai engineer",
-        "ml engineer", "llm",
-    ]):
-        return ["artificial intelligence", "machine learning", "ml engineer",
-                "ai engineer", "ai developer", "llm", "generative ai",
-                "ai platform", "ai software engineer"]
+def _core_phrase(title) -> str:
+    text = _clean_title(title)
+    core = " ".join(w for w in text.split() if w not in SENIORITY_WORDS)
+    return core.strip() or text
 
-    if "intern" in title:
-        return ["intern", "internship", "praktikum", "trainee"]
 
-    if "software" in title:
-        return ["software engineer", "software developer",
-                "software engineering", "software development"]
-
-    if "full stack" in title or "full-stack" in title:
-        return ["full stack", "full-stack", "fullstack"]
-
-    if "frontend" in title or "front-end" in title:
-        return ["frontend", "front-end", "front end", "react", "ui engineer"]
-
-    core = " ".join(
-        word for word in title.split() if word not in SENIORITY_WORDS
-    ).strip()
-
-    return [core or title]
+def _is_technical_role(job_title) -> bool:
+    return contains_term(job_title, ROLE_NOUNS) and not contains_term(
+        job_title, NON_TECH_ROLE_TERMS
+    )
 
 
 def title_matches_preferences(job_title, preferred_titles):
+    """Does the job title fit any of the user's target titles?
+
+    Titles are compared by role family, so "Full-Stack Developer" accepts
+    "Backend Engineer (Python)" and "IT and AI Automation" accepts
+    "AI Automation Engineer". A preference with no known family falls back
+    to its core phrase ("Data Analyst II" matches "Data Analyst").
+    """
+
+    preferred_titles = [t for t in preferred_titles or [] if str(t).strip()]
+
     if not preferred_titles:
         return True
 
     if contains_term(job_title, EXCLUDED_ROLE_TERMS):
         return False
 
-    return any(
-        contains_term(job_title, get_title_keywords(preferred))
-        for preferred in preferred_titles
-    )
+    job_families = title_families(job_title)
+    technical = _is_technical_role(job_title)
+
+    for preferred in preferred_titles:
+        wanted = set()
+        for family in title_families(preferred):
+            wanted |= ADJACENT_FAMILIES.get(family, {family})
+
+        if wanted and technical and job_families & wanted:
+            return True
+
+        core = _core_phrase(preferred)
+        if core and contains_term(_clean_title(job_title), [core]):
+            return True
+
+    return False
 
 
 JUNIOR_LEVELS = {"intern", "entry-level", "entry level", "junior", "graduate"}

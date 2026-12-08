@@ -12,6 +12,7 @@ import logging
 import re
 from typing import TypeVar
 
+import openai
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, ValidationError
 
@@ -30,6 +31,17 @@ llm = ChatOpenAI(
     temperature=settings.LLM_TEMPERATURE,
     timeout=settings.LLM_TIMEOUT_SECONDS,
     max_retries=settings.LLM_MAX_RETRIES,
+)
+
+
+# Provider failures where JSON mode would fail the same way. A 400 (e.g. the
+# model rejecting tool calling) still falls back.
+_NO_FALLBACK = (
+    openai.APIConnectionError,  # includes APITimeoutError
+    openai.AuthenticationError,
+    openai.PermissionDeniedError,
+    openai.RateLimitError,
+    openai.InternalServerError,
 )
 
 
@@ -85,7 +97,15 @@ def invoke_structured(
         if isinstance(result, dict):
             return schema.model_validate(result)
 
-    except Exception as error:  # noqa: BLE001 - fall back to JSON mode
+    except _NO_FALLBACK as error:
+        # Timeouts, auth, rate limits, 5xx: the client already retried.
+        # JSON mode would hit the same wall, so fail now instead of doubling
+        # the wait.
+        raise LLMError(
+            f"LLM request failed: {type(error).__name__}"
+        ) from error
+
+    except Exception as error:  # noqa: BLE001 - unparseable reply: try JSON mode
         logger.warning(
             "Structured output via tool calling failed (%s); "
             "retrying with JSON mode.",
@@ -115,5 +135,5 @@ def invoke_structured(
 
     except Exception as error:  # network / provider errors
         raise LLMError(
-            f"LLM request failed: {type(error).__name__}: {error}"
+            f"LLM request failed: {type(error).__name__}"
         ) from error
