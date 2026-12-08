@@ -8,7 +8,11 @@ is sent. Every step is stored in an audit log.
 
 ## Setup
 
+All backend commands run from the `backend/` folder (the Next.js app lives
+in `../frontend/`).
+
 ```powershell
+cd backend
 uv sync
 copy .env.example .env   # then fill in API_KEY and JWT_SECRET_KEY
 uv run alembic upgrade head
