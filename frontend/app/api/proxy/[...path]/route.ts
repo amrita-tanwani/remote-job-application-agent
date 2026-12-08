@@ -29,7 +29,9 @@ const RESPONSE_HEADERS = [
 ]
 
 // Token endpoints are handled by /api/auth/* so tokens never reach the browser.
-const BLOCKED = /^auth\/(login|register|refresh|logout)$/
+// Extension client endpoints take an extension token, not the session; a
+// 401 from them must not end the session here (/api/ext/* serves them).
+const BLOCKED = /^(auth\/(login|register|refresh|logout)|extension\/client(\/.*)?)$/
 
 type Context = { params: Promise<{ path: string[] }> }
 
@@ -69,7 +71,12 @@ async function handle(request: NextRequest, { params }: Context) {
   const { path } = await params
   const joined = path.map(encodeURIComponent).join("/")
 
-  if (BLOCKED.test(joined) || path.some((part) => part === ".." || part === ".")) {
+  // Check the decoded form too: the backend decodes %2F back into "/".
+  if (
+    BLOCKED.test(joined) ||
+    BLOCKED.test(path.join("/")) ||
+    path.some((part) => part === ".." || part === "." || part.includes("/") || part.includes("\\"))
+  ) {
     return NextResponse.json({ message: "Not found." }, { status: 404 })
   }
 

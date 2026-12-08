@@ -1,0 +1,411 @@
+/*
+ * Relay Autofill service worker.
+ *
+ * - Pairs with Relay using a one-time code and keeps the extension token.
+ * - Opens the job the user armed in Relay ("Open and fill") in a new tab
+ *   and binds that one tab to that one application. The link comes from
+ *   the backend, never from a web page.
+ * - Fills only the bound tab, only when the user presses "Fill
+ *   application". Never presses Submit.
+ */
+
+const VERSION = chrome.runtime.getManifest().version
+const DEFAULT_APP_URL = "http://localhost:3000"
+const BRIDGE_ID = "relay-bridge"
+
+// Navigations that mean the user went somewhere else on purpose.
+const LEAVING_TRANSITIONS = new Set(["typed", "auto_bookmark", "generated", "keyword", "keyword_generated", "start_page"])
+
+class RelayError extends Error {
+  constructor(message, code) {
+    super(message)
+    this.code = code
+  }
+}
+
+// ------------------------------------------------------------------ storage
+
+async function getConfig() {
+  const { appUrl, token, email } = await chrome.storage.local.get(["appUrl", "token", "email"])
+  return { appUrl: appUrl || DEFAULT_APP_URL, token: token || null, email: email || null }
+}
+
+async function getBound() {
+  const { bound } = await chrome.storage.session.get("bound")
+  return bound || null
+}
+
+async function setBound(bound) {
+  if (bound) await chrome.storage.session.set({ bound })
+  else await chrome.storage.session.remove("bound")
+}
+
+export function normalizeAppUrl(value) {
+  let url
+  try {
+    url = new URL(String(value || "").trim())
+  } catch {
+    return null
+  }
+  if (!["http:", "https:"].includes(url.protocol)) return null
+  return url.origin
+}
+
+function originOf(value) {
+  try {
+    return new URL(value).origin
+  } catch {
+    return null
+  }
+}
+
+function hostOf(value) {
+  try {
+    return new URL(value).host
+  } catch {
+    return null
+  }
+}
+
+// ---------------------------------------------------------------------- API
+
+async function api(path, { method = "GET", body, raw = false, auth = true } = {}) {
+  const { appUrl, token } = await getConfig()
+  if (auth && !token) throw new RelayError("Not connected. Open the extension and connect it to Relay.", "not_paired")
+
+  const headers = { Accept: "application/json" }
+  if (auth) headers.Authorization = `Bearer ${token}`
+  if (body !== undefined) headers["Content-Type"] = "application/json"
+
+  let response
+  try {
+    response = await fetch(`${appUrl}/api/ext/${path}`, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+    })
+  } catch {
+    throw new RelayError(`Can't reach Relay at ${appUrl}. Is it running?`, "offline")
+  }
+
+  if (response.status === 401 && auth) {
+    await chrome.storage.local.remove(["token", "email"])
+    await setBound(null)
+    throw new RelayError("This browser was disconnected from Relay. Connect it again with a new code.", "not_paired")
+  }
+  if (!response.ok) {
+    const data = await response.json().catch(() => null)
+    const message =
+      (data && (typeof data.detail === "string" ? data.detail : data.message)) ||
+      (response.status === 429 ? "Too many tries. Wait a minute." : `Relay returned an error (${response.status}).`)
+    throw new RelayError(message, response.status === 404 ? "ended" : "error")
+  }
+  return raw ? response : response.json()
+}
+
+// ------------------------------------------------------ bridge on Relay pages
+
+async function registerBridge() {
+  const { appUrl } = await getConfig()
+  const existing = await chrome.scripting.getRegisteredContentScripts({ ids: [BRIDGE_ID] })
+  if (existing.length) await chrome.scripting.unregisterContentScripts({ ids: [BRIDGE_ID] })
+  await chrome.scripting.registerContentScripts([
+    {
+      id: BRIDGE_ID,
+      matches: [`${appUrl}/*`],
+      js: ["content/bridge.js"],
+      runAt: "document_idle",
+      allFrames: false,
+      persistAcrossSessions: true,
+    },
+  ])
+
+  // Relay tabs that are already open get it too, without a reload.
+  const tabs = await chrome.tabs.query({ url: `${appUrl}/*` })
+  for (const tab of tabs) {
+    chrome.scripting
+      .executeScript({ target: { tabId: tab.id }, files: ["content/bridge.js"] })
+      .catch(() => undefined)
+  }
+}
+
+async function announceStatus() {
+  const { appUrl } = await getConfig()
+  const tabs = await chrome.tabs.query({ url: `${appUrl}/*` })
+  for (const tab of tabs) chrome.tabs.sendMessage(tab.id, { type: "status-changed" }).catch(() => undefined)
+}
+
+chrome.runtime.onInstalled.addListener(() => registerBridge().catch(console.error))
+chrome.runtime.onStartup.addListener(() => registerBridge().catch(console.error))
+
+// ------------------------------------------------------------------ pairing
+
+async function pair(appUrlInput, code) {
+  const appUrl = normalizeAppUrl(appUrlInput)
+  if (!appUrl) throw new RelayError("Enter the address of Relay, like http://localhost:3000.")
+  const cleanCode = String(code || "").toUpperCase().replace(/[^A-Z0-9]/g, "")
+  if (cleanCode.length !== 8) throw new RelayError("The code has 8 characters, like ABCD-2345.")
+
+  await chrome.storage.local.set({ appUrl })
+  await chrome.storage.local.remove(["token", "email"])
+  await setBound(null)
+
+  const label = `${navigator.userAgent.includes("Edg/") ? "Edge" : "Chrome"} on ${navigator.platform || "this computer"}`
+  const result = await api("pair", { method: "POST", body: { code: cleanCode, label }, auth: false })
+  await chrome.storage.local.set({ token: result.token, email: result.email })
+
+  await registerBridge()
+  await announceStatus()
+  return { email: result.email, appUrl }
+}
+
+async function disconnect() {
+  await api("disconnect", { method: "POST" }).catch(() => undefined)
+  const bound = await getBound()
+  if (bound) await hidePanel(bound.tabId)
+  await chrome.storage.local.remove(["token", "email"])
+  await setBound(null)
+  await announceStatus()
+}
+
+// ------------------------------------------------------------- the job tab
+
+function isWebUrl(value) {
+  try {
+    return ["http:", "https:"].includes(new URL(value).protocol)
+  } catch {
+    return false
+  }
+}
+
+/** Open the application armed in Relay and bind the new tab to it. */
+async function openArmedJob(expectedSessionId, fromTab) {
+  const { session } = await api("session")
+  if (!session) {
+    throw new RelayError("Nothing is waiting to be filled. In Relay, open an approved application and press Open and fill.")
+  }
+  if (expectedSessionId && session.session_id !== expectedSessionId) {
+    throw new RelayError("Another application was started meanwhile. Press Open and fill again.")
+  }
+  if (!isWebUrl(session.apply_url)) throw new RelayError("This job has no valid application link.")
+
+  const previous = await getBound()
+  if (previous) await hidePanel(previous.tabId)
+
+  const tab = await chrome.tabs.create({
+    url: session.apply_url,
+    active: true,
+    ...(fromTab ? { openerTabId: fromTab.id, index: fromTab.index + 1, windowId: fromTab.windowId } : {}),
+  })
+
+  await setBound({
+    tabId: tab.id,
+    sessionId: session.session_id,
+    applicationId: session.application_id,
+    jobTitle: session.job_title,
+    company: session.company,
+    expiresAt: session.expires_at,
+    // The tab's own first navigation isn't the user leaving.
+    fresh: true,
+  })
+
+  // Fast pages can finish loading before the binding is saved.
+  const current = await chrome.tabs.get(tab.id).catch(() => null)
+  if (current && current.status === "complete") await showPanel(tab.id)
+
+  return { host: hostOf(session.apply_url) }
+}
+
+async function showPanel(tabId) {
+  await chrome.scripting
+    .executeScript({ target: { tabId, frameIds: [0] }, files: ["content/panel.js"] })
+    .catch(() => undefined) // e.g. the Chrome Web Store or an error page
+}
+
+async function hidePanel(tabId) {
+  await chrome.tabs.sendMessage(tabId, { type: "relay-unbound" }, { frameId: 0 }).catch(() => undefined)
+}
+
+chrome.tabs.onUpdated.addListener(async (tabId, info) => {
+  if (info.status !== "complete") return
+  const bound = await getBound()
+  if (bound && bound.tabId === tabId) await showPanel(tabId)
+})
+
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  const bound = await getBound()
+  // The application stays armed in Relay until it expires; the popup can
+  // open it again.
+  if (bound && bound.tabId === tabId) await setBound(null)
+})
+
+// The posting's "Apply" button opened the form in a new tab: follow it.
+chrome.webNavigation.onCreatedNavigationTarget.addListener(async (details) => {
+  const bound = await getBound()
+  if (!bound || details.sourceTabId !== bound.tabId) return
+  await hidePanel(bound.tabId)
+  await setBound({ ...bound, tabId: details.tabId, fresh: true })
+})
+
+// The user typed another address or used a bookmark in the job tab: that
+// page isn't the job any more.
+chrome.webNavigation.onCommitted.addListener(async (details) => {
+  if (details.frameId !== 0) return
+  const bound = await getBound()
+  if (!bound || bound.tabId !== details.tabId) return
+  if (bound.fresh) await setBound({ ...bound, fresh: false })
+  else if (LEAVING_TRANSITIONS.has(details.transitionType)) await setBound(null)
+})
+
+// ------------------------------------------------------------------ filling
+
+function base64FromBuffer(buffer) {
+  const bytes = new Uint8Array(buffer)
+  let binary = ""
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000))
+  }
+  return btoa(binary)
+}
+
+function filenameFrom(disposition) {
+  const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition || "")
+  return match ? decodeURIComponent(match[1]) : null
+}
+
+async function fillBoundTab(bound) {
+  const kit = await api(`sessions/${bound.sessionId}/kit`)
+
+  let resume = null
+  if (kit.resume && kit.resume.available) {
+    const response = await api(`sessions/${bound.sessionId}/resume`, { raw: true })
+    const buffer = await response.arrayBuffer()
+    resume = {
+      name: filenameFrom(response.headers.get("content-disposition")) || "Resume.pdf",
+      type: (response.headers.get("content-type") || "application/pdf").split(";")[0],
+      base64: base64FromBuffer(buffer),
+    }
+  }
+
+  const target = { tabId: bound.tabId, allFrames: true }
+  await chrome.scripting.executeScript({ target, files: ["lib/fill.js"] })
+  const frames = await chrome.scripting.executeScript({
+    target,
+    func: (kitArg, resumeArg) => globalThis.RelayFill.fillDocument(document, kitArg, resumeArg),
+    args: [kit, resume],
+  })
+
+  const summary = { forms: 0, filled: [], needsYou: [], resume: "not_found", resumeAvailable: Boolean(resume) }
+  const order = ["attached", "already_attached", "wrong_type", "failed", "unavailable", "no_match", "not_needed"]
+  for (const frame of frames) {
+    const r = frame.result
+    if (!r || !r.form) continue
+    summary.forms += 1
+    summary.filled.push(...r.filled)
+    summary.needsYou.push(...r.needsYou)
+    if (summary.resume === "not_found" || order.indexOf(r.resume) < order.indexOf(summary.resume)) summary.resume = r.resume
+  }
+  summary.needsYou = [...new Set(summary.needsYou)]
+  return summary
+}
+
+// ----------------------------------------------------------------- messages
+
+// The popup page (also when opened in a tab). Web pages can't load it: the
+// extension has no web-accessible resources.
+function fromPopup(sender) {
+  return sender.id === chrome.runtime.id && (sender.url || "").startsWith(chrome.runtime.getURL("popup/"))
+}
+
+async function fromRelayPage(sender) {
+  if (sender.id !== chrome.runtime.id || !sender.tab || sender.frameId !== 0) return false
+  const { appUrl } = await getConfig()
+  return originOf(sender.url) === appUrl
+}
+
+async function fromBoundTab(sender) {
+  if (sender.id !== chrome.runtime.id || !sender.tab || sender.frameId !== 0) return null
+  const bound = await getBound()
+  return bound && bound.tabId === sender.tab.id ? bound : null
+}
+
+async function handle(message, sender) {
+  const type = message && message.type
+
+  // Relay pages (through content/bridge.js)
+  if (type === "bridge-status" || type === "bridge-open-job") {
+    if (!(await fromRelayPage(sender))) throw new RelayError("Not allowed.")
+    const { token, email } = await getConfig()
+    if (type === "bridge-status") return { paired: Boolean(token), email, version: VERSION }
+    const sessionId = String(message.sessionId || "")
+    if (!/^[0-9a-f-]{36}$/.test(sessionId)) throw new RelayError("Not allowed.")
+    return openArmedJob(sessionId, sender.tab)
+  }
+
+  // The panel in the bound job tab (content/panel.js)
+  if (type && type.startsWith("panel-")) {
+    const bound = await fromBoundTab(sender)
+    if (!bound) return { unbound: true }
+    if (type === "panel-state") return { jobTitle: bound.jobTitle, company: bound.company, expiresAt: bound.expiresAt }
+    try {
+      if (type === "panel-fill") return { summary: await fillBoundTab(bound) }
+      if (type === "panel-submitted") {
+        const result = await api(`sessions/${bound.sessionId}/submitted`, {
+          method: "POST",
+          body: { page_host: hostOf(sender.url) },
+        })
+        await setBound(null)
+        return { done: true, status: result.status }
+      }
+      if (type === "panel-stop") {
+        await api(`sessions/${bound.sessionId}/cancel`, { method: "POST" }).catch(() => undefined)
+        await setBound(null)
+        return { stopped: true }
+      }
+    } catch (error) {
+      if (error.code === "ended" || error.code === "not_paired") await setBound(null)
+      throw error
+    }
+    throw new RelayError("Unknown request.")
+  }
+
+  // The toolbar popup
+  if (!fromPopup(sender)) throw new RelayError("Not allowed.")
+  if (type === "popup-state") {
+    const { appUrl, token, email } = await getConfig()
+    if (!token) return { paired: false, appUrl }
+    let session = null
+    let error = null
+    try {
+      session = (await api("session")).session
+    } catch (e) {
+      error = e.message
+    }
+    const stillPaired = Boolean((await getConfig()).token)
+    const bound = await getBound()
+    return { paired: stillPaired, appUrl, email, session, error, boundTabId: bound ? bound.tabId : null }
+  }
+  if (type === "popup-pair") return pair(message.appUrl, message.code)
+  if (type === "popup-disconnect") return disconnect()
+  if (type === "popup-open-job") return openArmedJob(null, null)
+  if (type === "popup-show-tab") {
+    const bound = await getBound()
+    if (!bound) throw new RelayError("The job tab was closed. Open it again.")
+    const tab = await chrome.tabs.update(bound.tabId, { active: true })
+    await chrome.windows.update(tab.windowId, { focused: true })
+    await showPanel(bound.tabId)
+    return {}
+  }
+  throw new RelayError("Unknown request.")
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  handle(message, sender).then(
+    (result) => sendResponse({ ok: true, ...(result || {}) }),
+    (error) => sendResponse({ ok: false, error: error.message || "Something went wrong.", code: error.code }),
+  )
+  return true
+})

@@ -27,6 +27,8 @@ from routers.approvals import router as approvals_router
 from routers.audit import router as audit_router
 from routers.auth import router as auth_router
 from routers.auth import users_router
+from routers.extension import client_router as extension_client_router
+from routers.extension import router as extension_router
 from routers.matches import router as matches_router
 from routers.preferences import router as preferences_router
 from routers.resume import router as resume_router
@@ -103,6 +105,8 @@ for router in (
     approvals_router,
     applications_router,
     audit_router,
+    extension_router,
+    extension_client_router,
 ):
     app.include_router(router)
 

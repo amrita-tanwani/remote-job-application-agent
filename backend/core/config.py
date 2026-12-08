@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=15, gt=0)
     REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=7, gt=0)
 
+    # Browser extension: pairing code and apply session lifetimes.
+    EXTENSION_PAIRING_CODE_MINUTES: int = Field(default=10, gt=0)
+    APPLY_SESSION_MINUTES: int = Field(default=30, gt=0)
+
     # Per-account lockout after repeated wrong passwords (any IP).
     LOGIN_MAX_FAILURES: int = Field(default=5, gt=0)
     LOGIN_FAILURE_WINDOW_MINUTES: int = Field(default=15, gt=0)

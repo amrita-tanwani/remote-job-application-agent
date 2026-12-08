@@ -1,10 +1,17 @@
 
-from datetime import datetime, timezone
-
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import desc, select
 
 from core.dependencies import get_current_user
+from services.application_repository import (
+    ApplicationStateError,
+    mark_application_submitted,
+)
+from services.extension_service import (
+    ApplySessionError,
+    arm_apply_session,
+    end_sessions_for_application,
+)
 from database.connection import SessionLocal
 from database.models import Application, Job
 
@@ -107,22 +114,33 @@ def mark_submitted(
 ):
     """Assisted mode: the user confirms they submitted it on the employer site."""
 
-    with SessionLocal() as db:
-        application = db.scalar(
-            select(Application).where(
-                Application.id == application_id,
-                Application.user_id == current_user["id"],
-            )
-        )
+    try:
+        result = mark_application_submitted(current_user["id"], application_id)
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+    except ApplicationStateError as error:
+        raise HTTPException(status_code=409, detail=str(error))
 
-        if application is None:
-            raise HTTPException(status_code=404, detail="Application not found.")
+    # Nothing is left for the extension to fill.
+    end_sessions_for_application(current_user["id"], application_id)
 
-        if application.status == "submitted":
-            raise HTTPException(status_code=409, detail="Already marked as submitted.")
+    return {"success": True, **result}
 
-        application.status = "submitted"
-        application.submitted_at = datetime.now(timezone.utc).replace(tzinfo=None)
-        db.commit()
 
-        return {"success": True, "id": application.id, "status": application.status}
+@router.post("/{application_id}/apply-session", status_code=201)
+def start_apply_session(
+    application_id: int,
+    current_user=Depends(get_current_user),
+):
+    """Arm this application for the browser extension (30 minutes).
+
+    The extension can then fill this one application's form, only in the
+    tab opened from the app.
+    """
+
+    try:
+        return arm_apply_session(current_user["id"], application_id)
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+    except ApplySessionError as error:
+        raise HTTPException(status_code=409, detail=str(error))

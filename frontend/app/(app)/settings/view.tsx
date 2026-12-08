@@ -6,6 +6,7 @@ import { useQueryClient } from "@tanstack/react-query"
 import { Download, Loader2, LogOut, Trash2, UserX } from "lucide-react"
 import { toast } from "sonner"
 
+import { ExtensionSettings } from "@/components/app/extension-settings"
 import { PageHeader, Panel } from "@/components/app/ui-bits"
 import {
   AlertDialog,
@@ -90,6 +91,8 @@ export default function SettingsView() {
           />
         </div>
       </Panel>
+
+      <ExtensionSettings />
 
       <Panel title="Your data">
         <div className="divide-y divide-border">

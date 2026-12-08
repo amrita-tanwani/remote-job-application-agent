@@ -33,6 +33,7 @@ export const keys = {
   applications: (status?: string) => ["applications", status ?? "all"] as const,
   application: (id: number) => ["application", id] as const,
   audit: (type?: string) => ["audit", type ?? "all"] as const,
+  extensionConnections: ["extension-connections"] as const,
 }
 
 /** 404 means "not created yet" for the resume and preferences. */
@@ -274,5 +275,50 @@ export function useDeleteAccount() {
         method: "DELETE",
         body: json({ password }),
       }),
+  })
+}
+
+// ---------------------------------------------------------- browser extension
+
+export type ExtensionConnection = {
+  id: number
+  label: string
+  created_at: string
+  last_used_at: string | null
+}
+
+export const useExtensionConnections = () =>
+  useQuery({
+    queryKey: keys.extensionConnections,
+    queryFn: () => api<{ connections: ExtensionConnection[] }>("extension/connections"),
+  })
+
+export function useCreatePairingCode() {
+  return useMutation({
+    mutationFn: () =>
+      api<{ code: string; expires_at: string }>("extension/pairing-codes", { method: "POST" }),
+  })
+}
+
+export function useRevokeConnection() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (id: number) => api(`extension/connections/${id}`, { method: "DELETE" }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.extensionConnections }),
+  })
+}
+
+export type ApplySession = {
+  session_id: string
+  application_id: number
+  apply_url: string | null
+  expires_at: string
+}
+
+/** Arm one approved application for the extension (30 minutes). */
+export function useStartApplySession() {
+  return useMutation({
+    mutationFn: (applicationId: number) =>
+      api<ApplySession>(`applications/${applicationId}/apply-session`, { method: "POST" }),
   })
 }

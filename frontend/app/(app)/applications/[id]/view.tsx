@@ -7,6 +7,7 @@ import { ArrowLeft, ArrowUpRight, Check, Loader2 } from "lucide-react"
 import { toast } from "sonner"
 
 import { CopyButton } from "@/components/app/copy-button"
+import { ExtensionApplyPanel } from "@/components/app/extension-apply"
 import { ErrorState, Panel, StatusTag, Tag } from "@/components/app/ui-bits"
 import {
   AlertDialog,
@@ -96,6 +97,7 @@ export default function ApplicationDetailView() {
         </div>
 
         <aside className="space-y-4 lg:sticky lg:top-8">
+          {!submitted && a.status === "prepared" && a.apply_url && <ExtensionApplyPanel applicationId={a.id} />}
           <Panel title={submitted ? "Submitted" : "Send it yourself"} description={submitted ? undefined : "Assisted mode: you submit on the employer's site."}>
             <ol className="space-y-3">
               {steps.map((s, i) => (

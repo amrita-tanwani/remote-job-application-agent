@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Relay Autofill</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      <span class="brand">Relay autofill</span>
+    </header>
+
+    <main id="loading"><p class="muted">Loading…</p></main>
+
+    <main id="connect" hidden>
+      <p class="muted">
+        Connect this browser to your Relay account. In Relay, open Settings → Browser extension and create a code.
+      </p>
+      <form id="pair-form">
+        <label for="app-url">Relay address</label>
+        <input id="app-url" type="url" placeholder="http://localhost:3000" required autocomplete="off" />
+        <label for="code">One-time code</label>
+        <input id="code" placeholder="ABCD-2345" maxlength="12" required autocomplete="off" spellcheck="false" />
+        <button id="pair-button" class="primary" type="submit">Connect</button>
+      </form>
+    </main>
+
+    <main id="connected" hidden>
+      <p class="muted">Connected as <strong id="email"></strong></p>
+      <section id="job" class="box" hidden>
+        <p class="eyebrow">Ready to fill</p>
+        <p id="job-title" class="title"></p>
+        <p id="job-expiry" class="muted small"></p>
+        <button id="job-button" class="primary" type="button"></button>
+      </section>
+      <section id="no-job" class="box" hidden>
+        <p class="muted">
+          Nothing to fill. In Relay, open an approved application and press <strong>Open and fill</strong>.
+        </p>
+      </section>
+      <button id="disconnect" class="link" type="button">Disconnect this browser</button>
+    </main>
+
+    <p id="error" class="error" role="alert" hidden></p>
+    <script src="popup.js"></script>
+  </body>
+</html>

@@ -9,7 +9,10 @@ from database.connection import SessionLocal
 from database.models import (
     AgentRun,
     Application,
+    ApplySession,
     Approval,
+    ExtensionPairingCode,
+    ExtensionToken,
     AuditEvent,
     JobMatch,
     Preference,
@@ -64,6 +67,9 @@ def _delete_content(db, user_id: int) -> tuple[dict, list[str]]:
     files = list(
         db.scalars(select(Resume.file_path).where(Resume.user_id == user_id)).all()
     )
+
+    # Armed autofill sessions point at applications: remove them first.
+    db.execute(delete(ApplySession).where(ApplySession.user_id == user_id))
 
     counts = {
         "applications": db.execute(
@@ -121,6 +127,8 @@ def delete_user_account(user_id: int) -> dict:
             delete(AgentRun).where(AgentRun.user_id == user_id)
         ).rowcount
         db.execute(delete(RefreshToken).where(RefreshToken.user_id == user_id))
+        db.execute(delete(ExtensionToken).where(ExtensionToken.user_id == user_id))
+        db.execute(delete(ExtensionPairingCode).where(ExtensionPairingCode.user_id == user_id))
         counts["account"] = db.execute(
             delete(User).where(User.id == user_id)
         ).rowcount
