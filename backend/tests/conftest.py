@@ -116,6 +116,12 @@ def fake_invoke_structured(schema, system_prompt, user_prompt):
                     id=field["id"], value="I build Python APIs and like your product.",
                     confidence="medium", note="Check the wording.",
                 ))
+            elif label == "degree":
+                answers.append(LLMFieldAnswer(id=field["id"], choices=["Bachelor's Degree"], confidence="high"))
+            elif label == "school":
+                answers.append(LLMFieldAnswer(id=field["id"], value="University of the Punjab", confidence="high"))
+            elif label == "discipline":
+                answers.append(LLMFieldAnswer(id=field["id"], value="Basket Weaving", confidence="high"))
             elif "portfolio" in label:
                 answers.append(LLMFieldAnswer(id=field["id"], value="mysite.dev", confidence="high"))
             else:

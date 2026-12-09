@@ -343,3 +343,24 @@ class MailSettings(Base):
     password_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     verified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+# 16. Answers the user typed on employer forms, reused for matching questions
+class LearnedAnswer(Base):
+    """An answer the user gave on an application form (captured by the
+    extension when they submit), keyed by the normalised question."""
+
+    __tablename__ = "learned_answers"
+    __table_args__ = (UniqueConstraint("user_id", "question_key"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    question: Mapped[str] = mapped_column(String(400), nullable=False)
+    question_key: Mapped[str] = mapped_column(String(400), nullable=False)
+    field_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    answer_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    source_host: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    use_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

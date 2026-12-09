@@ -266,3 +266,180 @@ def test_apply_by_email_finds_the_address_and_sends_once(client, seeded, tmp_pat
     # The extension session ended with it.
     kit = client.get(f"/api/v1/extension/client/sessions/{session_id}/kit", headers=ext)
     assert kit.status_code in (404, 409, 410)
+
+
+def test_dropdown_answers_must_be_real_options(client, seeded, tmp_path):
+    _, ext, _, session_id = _armed(client, seeded, tmp_path)
+
+    fields = [
+        {"id": "f0_q1", "label": "Degree", "type": "combobox", "options": ["High School", "Bachelor's Degree"], "searchable": False},
+        {"id": "f0_q2", "label": "School", "type": "combobox", "options": [], "searchable": True},
+        # Not one of the options and the list can't be searched: left for the user.
+        {"id": "f0_q3", "label": "Discipline", "type": "combobox", "options": ["Computer Science"], "searchable": False},
+        {"id": "f0_q4", "label": "Please indicate your nationality", "type": "combobox", "options": ["Pakistani"]},
+    ]
+    response = client.post(
+        f"/api/v1/extension/client/sessions/{session_id}/answers", json={"fields": fields}, headers=ext
+    )
+    assert response.status_code == 200, response.text
+    by_id = {a["id"]: a for a in response.json()["answers"]}
+
+    assert by_id["f0_q1"]["status"] == "sure" and by_id["f0_q1"]["value"] == "Bachelor's Degree"
+    assert by_id["f0_q2"]["status"] == "sure" and by_id["f0_q2"]["value"] == "University of the Punjab"
+    assert by_id["f0_q3"]["status"] == "unknown"
+    assert by_id["f0_q4"]["status"] == "unknown" and "yourself" in by_id["f0_q4"]["note"]
+
+
+def test_remoteok_is_not_searched_and_its_matches_are_hidden(client, seeded):
+    from database.models import JobMatch
+    from tools.job_sources import get_job_sources
+
+    assert "remoteok" not in [source.name for source in get_job_sources()]
+
+    headers = _login(client, seeded)
+    with SessionLocal() as db:
+        match = db.get(JobMatch, seeded["match_id"])
+        job = db.get(Job, match.job_id)
+        original = job.source
+        job.source = "remoteok"
+        db.commit()
+    try:
+        ids = [m["id"] for m in client.get("/api/v1/matches", headers=headers).json()["matches"]]
+        assert seeded["match_id"] not in ids
+    finally:
+        with SessionLocal() as db:
+            db.get(Job, job.id).source = original
+            db.commit()
+
+
+def test_daily_limit_says_so_instead_of_asking_for_answers(client, seeded):
+    from datetime import timedelta
+
+    from database.models import Approval, Preference
+    from services.approval_repository import get_current_time
+
+    headers = _login(client, seeded)
+    with SessionLocal() as db:
+        db.execute(update(Preference).where(Preference.user_id == seeded["user_id"]).values(daily_cap=1))
+        db.add(Approval(
+            user_id=seeded["user_id"], match_id=seeded["match_id"], thread_id="earlier",
+            draft_json={}, status="approved", decided_at=get_current_time(),
+            expires_at=get_current_time() + timedelta(hours=1),
+        ))
+        db.commit()
+
+    prepared = client.post(f"/api/v1/matches/{seeded['match_id']}/prepare", headers=headers).json()
+    answers = {q: "Two weeks" for q in prepared["review"]["missing_information"]}
+    decided = client.post(
+        f"/api/v1/approvals/{prepared['approval_id']}/decision",
+        json={"decision": "approved", "edited_draft": {"answers": answers}},
+        headers=headers,
+    )
+    assert decided.status_code == 200, decided.text
+    body = decided.json()
+    assert body["final_status"] == "daily_cap_reached"
+    assert "Daily limit reached" in body["message"] and "1 application today" in body["message"]
+    # Still pending (asked again), with nothing missing: the page must not say "answers needed".
+    assert body["review"]["missing_information"] == []
+
+
+def test_answers_typed_on_a_form_are_learned_and_reused(client, seeded, tmp_path):
+    headers, ext, _, session_id = _armed(client, seeded, tmp_path)
+
+    learned = client.post(
+        f"/api/v1/extension/client/sessions/{session_id}/learn",
+        json={
+            "page_host": "job-boards.greenhouse.io",
+            "items": [
+                {"label": "How did you perform in mathematics at high school?", "type": "select", "choices": ["Top 10%"]},
+                {"label": "How did you hear about Example Co?", "type": "combobox", "value": "LinkedIn"},
+                {"label": "Are you willing to travel 2-4 times a year?", "type": "radio", "choices": ["Yes"]},
+                # Never kept:
+                {"label": "Please indicate your nationality", "type": "combobox", "value": "Pakistani"},
+                {"label": "I agree to the privacy policy", "type": "select", "choices": ["Acknowledge/Confirm"]},
+            ],
+        },
+        headers=ext,
+    )
+    assert learned.status_code == 200, learned.text
+    assert learned.json() == {"saved": 3, "learning": True}
+
+    listed = client.get("/api/v1/preferences/learned", headers=headers).json()
+    assert listed["learning_enabled"] is True
+    by_q = {i["question"]: i for i in listed["items"]}
+    assert set(by_q) == {
+        "How did you perform in mathematics at high school?",
+        "How did you hear about Example Co?",
+        "Are you willing to travel 2-4 times a year?",
+    }
+    assert by_q["How did you hear about Example Co?"]["source_host"] == "job-boards.greenhouse.io"
+
+    # Next form: same questions (another employer's name, other wording) are answered from them.
+    fields = [
+        {"id": "f0_q1", "label": "How did you perform in mathematics at high school? *", "type": "combobox",
+         "options": ["Top 10%", "Top 25%", "Average"], "searchable": False},
+        {"id": "f0_q2", "label": "How did you hear about Example Co?", "type": "select", "options": ["LinkedIn", "Indeed"]},
+        {"id": "f0_q3", "label": "Are you willing to travel 2 to 4 times a year?", "type": "buttons", "options": ["Yes", "No"]},
+    ]
+    response = client.post(
+        f"/api/v1/extension/client/sessions/{session_id}/answers", json={"fields": fields}, headers=ext
+    )
+    assert response.status_code == 200, response.text
+    by_id = {a["id"]: a for a in response.json()["answers"]}
+    assert by_id["f0_q1"]["status"] == "sure" and by_id["f0_q1"]["value"] == "Top 10%"
+    assert by_id["f0_q2"]["status"] == "sure" and by_id["f0_q2"]["choices"] == ["LinkedIn"]
+    assert by_id["f0_q3"]["status"] == "check" and by_id["f0_q3"]["choices"] == ["Yes"], by_id["f0_q3"]
+
+    items = client.get("/api/v1/preferences/learned", headers=headers).json()["items"]
+    assert sum(i["use_count"] for i in items) == 3
+
+    # Edit, delete, switch off.
+    math_id = next(i["id"] for i in items if i["question"].startswith("How did you perform"))
+    edited = client.patch(f"/api/v1/preferences/learned/{math_id}", json={"answer": "Top 25%"}, headers=headers)
+    assert edited.status_code == 200 and edited.json()["item"]["choices"] == ["Top 25%"]
+    assert client.delete(f"/api/v1/preferences/learned/{math_id}", headers=headers).json() == {"deleted": 1}
+
+    assert client.put("/api/v1/preferences/learned/settings", json={"enabled": False}, headers=headers).status_code == 200
+    off = client.post(
+        f"/api/v1/extension/client/sessions/{session_id}/learn",
+        json={"items": [{"label": "What is your notice period?", "type": "text", "value": "2 weeks"}]},
+        headers=ext,
+    )
+    assert off.json() == {"saved": 0, "learning": False}
+    client.put("/api/v1/preferences/learned/settings", json={"enabled": True}, headers=headers)
+    assert client.delete("/api/v1/preferences/learned", headers=headers).json()["deleted"] == 2
+
+
+def test_question_key_treats_the_employer_name_as_company():
+    from services.learned_answer_service import question_key
+
+    assert question_key("How did you hear about Canonical? *", "Canonical") == question_key(
+        "How did you hear about IdeaSoft?", "IdeaSoft LLC"
+    )
+
+
+def test_answers_can_be_saved_just_after_submitting(client, seeded, tmp_path):
+    headers, ext, _, session_id = _armed(client, seeded, tmp_path)
+    done = client.post(
+        f"/api/v1/extension/client/sessions/{session_id}/submitted",
+        json={"page_host": "job-boards.greenhouse.io"},
+        headers=ext,
+    )
+    assert done.status_code == 200, done.text
+
+    # The Submit click's capture can arrive after "I've submitted it".
+    late = client.post(
+        f"/api/v1/extension/client/sessions/{session_id}/learn",
+        json={"items": [{"label": "What is your native language?", "type": "text", "value": "Urdu"}]},
+        headers=ext,
+    )
+    assert late.status_code == 200 and late.json()["saved"] == 1, late.text
+
+    # Unknown session: 410, so the extension stops retrying.
+    gone = client.post(
+        "/api/v1/extension/client/sessions/00000000-0000-0000-0000-000000000000/learn",
+        json={"items": [{"label": "What is your native language?", "type": "text", "value": "Urdu"}]},
+        headers=ext,
+    )
+    assert gone.status_code == 410
+    client.delete("/api/v1/preferences/learned", headers=headers)

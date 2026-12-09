@@ -8,7 +8,7 @@ import { buttonVariants } from "@/components/ui/button"
 import { brand } from "@/lib/brand"
 import { cn } from "@/lib/utils"
 
-const sources = ["Himalayas", "Remotive", "RemoteOK", "Arbeitnow", "Jobicy", "Greenhouse", "Lever"]
+const sources = ["Himalayas", "Remotive", "Arbeitnow", "Jobicy", "Greenhouse", "Lever"]
 
 const steps = [
   {

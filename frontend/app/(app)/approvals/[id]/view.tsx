@@ -109,15 +109,27 @@ function Editor({ approval }: { approval: Approval }) {
         onSuccess: (res) => {
           setConfirmReject(false)
           if (decision === "approved") rememberAnswers()
+          // Not approved yet: the daily limit was reached (edits are kept).
+          if (res.final_status === "daily_cap_reached") {
+            toast.warning("Daily limit reached", {
+              description: res.message,
+              duration: 10000,
+              action: { label: "Preferences", onClick: () => router.push("/preferences") },
+            })
+            return
+          }
           if (decision === "rejected") {
             toast.success("Rejected. This job won't be suggested again.")
             router.push("/approvals")
             return
           }
           if (res.review) {
-            toast.warning("A few answers are still needed.", {
-              description: res.review.missing_information.join(", "),
-            })
+            const missing = res.review.missing_information ?? []
+            if (missing.length) {
+              toast.warning("A few answers are still needed.", { description: missing.join(", ") })
+            } else {
+              toast.info(res.message)
+            }
             return
           }
           const appId = res.application?.application_id

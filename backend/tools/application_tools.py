@@ -15,7 +15,9 @@ from langgraph.types import interrupt
 from services.approval_repository import (
     apply_draft_edits,
     application_exists,
+    count_approved_today,
     daily_cap_reached,
+    get_daily_cap,
     get_approval,
     save_application as save_application_record,
     set_approval_status,
@@ -115,9 +117,16 @@ def submit_application(*, user_id: int, approval_id: int, review: dict) -> dict:
         }
 
     if daily_cap_reached(user_id):
+        cap = get_daily_cap(user_id)
         return {
             "status": "daily_cap_reached",
-            "message": "Daily application cap reached. Approve again tomorrow.",
+            "daily_cap": cap,
+            "approved_today": count_approved_today(user_id),
+            "message": (
+                f"Daily limit reached: you've approved {cap} application"
+                f"{'' if cap == 1 else 's'} today. Your answers are saved; approve "
+                "this one tomorrow, or raise the daily limit in Preferences."
+            ),
         }
 
     set_approval_status(approval_id, user_id, "approved")

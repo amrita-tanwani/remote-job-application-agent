@@ -111,6 +111,13 @@ class Settings(BaseSettings):
     # Optional company boards, comma separated (e.g. "gitlab,stripe").
     GREENHOUSE_BOARDS: str = ""
     LEVER_SITES: str = ""
+    # Sources not searched and hidden from matches, comma separated.
+    # RemoteOK asks applicants for a paid plan before they can apply.
+    DISABLED_JOB_SOURCES: str = "remoteok"
+
+    @property
+    def disabled_job_sources(self) -> set[str]:
+        return {s.strip().lower() for s in self.DISABLED_JOB_SOURCES.split(",") if s.strip()}
 
     model_config = SettingsConfigDict(
         env_file=".env",

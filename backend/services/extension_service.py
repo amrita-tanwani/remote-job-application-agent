@@ -336,6 +336,28 @@ def end_sessions_for_application(user_id: int, application_id: int):
         db.commit()
 
 
+LEARN_GRACE = timedelta(hours=24)
+
+
+def _learning_application(db, user_id: int, public_id: str):
+    """The session's application, while it is live or up to a day after it
+    was marked submitted (answers captured at Submit may arrive late)."""
+
+    session = db.scalar(
+        select(ApplySession).where(ApplySession.user_id == user_id, ApplySession.public_id == public_id)
+    )
+    usable = session is not None and (
+        (session.ended_at is None and session.expires_at > now())
+        or (session.end_reason == "submitted" and session.ended_at and session.ended_at > now() - LEARN_GRACE)
+    )
+    if not usable:
+        raise LookupError("This apply session has ended. Start it again from the app.")
+    application = db.get(Application, session.application_id)
+    if application is None or application.user_id != user_id:
+        raise LookupError("Application not found.")
+    return application
+
+
 def _session_application(db, user_id: int, public_id: str):
     session = _live_session(db, user_id, public_id)
 
@@ -551,6 +573,7 @@ def answer_form(user: dict, public_id: str, fields: list) -> dict:
 
     from services.answer_profile_service import get_standard_answers
     from services.form_answer_service import answer_fields
+    from services.learned_answer_service import learned_for_matching, mark_used
 
     with SessionLocal() as db:
         _, application = _session_application(db, user["id"], public_id)
@@ -568,11 +591,29 @@ def answer_form(user: dict, public_id: str, fields: list) -> dict:
     if not isinstance(answers, dict):
         answers = {}
 
-    return answer_fields(
+    reply = answer_fields(
         fields,
         profile=profile,
         job=job_view,
         cover_note=str(payload.get("cover_note") or ""),
         approved_answers={str(q): str(a) for q, a in answers.items() if a},
         standard_answers=get_standard_answers(user["id"]),
+        learned=learned_for_matching(user["id"]),
     )
+    mark_used(user["id"], reply.pop("learned_used", []))
+    return reply
+
+
+def learn_from_form(user: dict, public_id: str, items: list[dict], page_host: str | None) -> dict:
+    """Answers the user typed on this application's form, saved for next time."""
+
+    from services.learned_answer_service import learning_enabled, save_learned
+
+    with SessionLocal() as db:
+        application = _learning_application(db, user["id"], public_id)
+        job = db.get(Job, application.job_id)
+        company = job.company if job else None
+
+    if not learning_enabled(user["id"]):
+        return {"saved": 0, "learning": False}
+    return {"saved": save_learned(user["id"], items, company=company, source_host=page_host), "learning": True}

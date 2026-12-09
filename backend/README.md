@@ -70,7 +70,8 @@ POST /approvals/{id}/decision  approve / edit / reject ─┘
 
 * **Supervisor** (`agents/supervisor.py`) routes by `workflow_mode` and audits
   every step. The order of steps is fixed in code, not left to a prompt.
-* **Discovery** fetches Himalayas, Remotive, RemoteOK, Arbeitnow and Jobicy
+* **Discovery** fetches Himalayas, Remotive, Arbeitnow and Jobicy (RemoteOK is off: it asks
+  applicants for a paid plan; see `DISABLED_JOB_SOURCES`)
   (plus optional Greenhouse/Lever boards) in parallel. Responses are cached and
   rate limited. Jobs are normalized and deduplicated, then filtered by title,
   seniority, excluded companies and remote eligibility for your country.

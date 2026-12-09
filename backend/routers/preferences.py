@@ -1,9 +1,17 @@
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 
 from core.dependencies import get_current_user
 from schemas.preferences import PreferenceData, StandardAnswersUpdate
 from services.answer_profile_service import get_standard_answers, update_standard_answers
+from services.learned_answer_service import (
+    delete_learned,
+    learning_enabled,
+    list_learned,
+    set_learning_enabled,
+    update_learned,
+)
 
 from services.preferences_repository import (
     get_user_preferences,
@@ -63,3 +71,48 @@ def patch_answers(
 ):
     changes = data.model_dump(exclude_unset=True)
     return {"answers": update_standard_answers(current_user["id"], changes)}
+
+
+class LearnedAnswerUpdate(BaseModel):
+    answer: str = Field(min_length=1, max_length=3000)
+
+
+class LearningSetting(BaseModel):
+    enabled: bool
+
+
+@router.get("/learned")
+def get_learned(current_user=Depends(get_current_user)):
+    """Answers saved from the user's own application forms."""
+
+    return {
+        "learning_enabled": learning_enabled(current_user["id"]),
+        "items": list_learned(current_user["id"]),
+    }
+
+
+@router.put("/learned/settings")
+def put_learning_setting(data: LearningSetting, current_user=Depends(get_current_user)):
+    return {"learning_enabled": set_learning_enabled(current_user["id"], data.enabled)}
+
+
+@router.patch("/learned/{learned_id}")
+def patch_learned(learned_id: int, data: LearnedAnswerUpdate, current_user=Depends(get_current_user)):
+    try:
+        return {"item": update_learned(current_user["id"], learned_id, data.answer)}
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+
+
+@router.delete("/learned/{learned_id}")
+def remove_learned(learned_id: int, current_user=Depends(get_current_user)):
+    if not delete_learned(current_user["id"], learned_id):
+        raise HTTPException(status_code=404, detail="Saved answer not found.")
+    return {"deleted": 1}
+
+
+@router.delete("/learned")
+def remove_all_learned(current_user=Depends(get_current_user)):
+    return {"deleted": delete_learned(current_user["id"])}

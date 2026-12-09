@@ -16,6 +16,7 @@ from database.models import (
     ExtensionToken,
     AuditEvent,
     JobMatch,
+    LearnedAnswer,
     MailSettings,
     Preference,
     RefreshToken,
@@ -91,6 +92,9 @@ def _delete_content(db, user_id: int) -> tuple[dict, list[str]]:
         ).rowcount,
         "standard_answers": db.execute(
             delete(AnswerProfile).where(AnswerProfile.user_id == user_id)
+        ).rowcount,
+        "learned_answers": db.execute(
+            delete(LearnedAnswer).where(LearnedAnswer.user_id == user_id)
         ).rowcount,
     }
 

@@ -36,6 +36,7 @@ export const keys = {
   audit: (type?: string) => ["audit", type ?? "all"] as const,
   extensionConnections: ["extension-connections"] as const,
   standardAnswers: ["standard-answers"] as const,
+  learned: ["learned-answers"] as const,
   mailSettings: ["mail-settings"] as const,
   emailApply: (id: number) => ["email-apply", id] as const,
 }
@@ -442,5 +443,51 @@ export function useSendApplicationEmail() {
       qc.invalidateQueries({ queryKey: keys.emailApply(id) })
       qc.invalidateQueries({ queryKey: ["applications"] })
     },
+  })
+}
+
+// ---------------------------------------------------------- learned answers
+
+export type LearnedAnswer = {
+  id: number
+  question: string
+  type: string
+  answer: string
+  choices: string[]
+  source_host: string | null
+  use_count: number
+  updated_at: string | null
+}
+
+export const useLearnedAnswers = () =>
+  useQuery({
+    queryKey: keys.learned,
+    queryFn: () => api<{ learning_enabled: boolean; items: LearnedAnswer[] }>("preferences/learned"),
+  })
+
+export function useSetLearning() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (enabled: boolean) =>
+      api<{ learning_enabled: boolean }>("preferences/learned/settings", { method: "PUT", body: json({ enabled }) }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.learned }),
+  })
+}
+
+export function useUpdateLearned() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, answer }: { id: number; answer: string }) =>
+      api(`preferences/learned/${id}`, { method: "PATCH", body: json({ answer }) }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.learned }),
+  })
+}
+
+export function useDeleteLearned() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (id: number | "all") =>
+      api(id === "all" ? "preferences/learned" : `preferences/learned/${id}`, { method: "DELETE" }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.learned }),
   })
 }

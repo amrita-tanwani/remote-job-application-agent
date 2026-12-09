@@ -26,4 +26,5 @@ def get_job_sources():
     sources += [GreenhouseAdapter(token) for token in _split(settings.GREENHOUSE_BOARDS)]
     sources += [LeverAdapter(site) for site in _split(settings.LEVER_SITES)]
 
-    return sources
+    disabled = settings.disabled_job_sources
+    return [source for source in sources if source.name.lower() not in disabled]

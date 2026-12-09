@@ -22,7 +22,7 @@ const ALLOWED = [
   /^me$/,
   /^disconnect$/,
   /^session$/,
-  /^sessions\/[0-9a-f-]{36}\/(kit|resume|submitted|cancel|answers|apply-email)$/,
+  /^sessions\/[0-9a-f-]{36}\/(kit|resume|submitted|cancel|answers|apply-email|learn)$/,
 ]
 
 type Context = { params: Promise<{ path: string[] }> }

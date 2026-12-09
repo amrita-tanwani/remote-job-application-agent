@@ -89,6 +89,19 @@ class ApplyEmailRequest(BaseModel):
     page_host: str | None = Field(default=None, max_length=255)
 
 
+class LearnedItem(BaseModel):
+    label: str = Field(min_length=1, max_length=400)
+    description: str | None = Field(default=None, max_length=600)
+    type: str = Field(default="text", max_length=20)
+    value: str | None = Field(default=None, max_length=5000)
+    choices: list[str] = Field(default_factory=list, max_length=20)
+
+
+class LearnRequest(BaseModel):
+    items: list[LearnedItem] = Field(min_length=1, max_length=80)
+    page_host: str | None = Field(default=None, max_length=255)
+
+
 class SubmittedRequest(BaseModel):
     page_host: str | None = Field(default=None, max_length=255)
 
@@ -184,6 +197,17 @@ def apply_email(session_id: str, data: ApplyEmailRequest, user=Depends(get_exten
         )
     except (LookupError, ext.ApplySessionError) as error:
         _raise_session_error(error)
+
+
+@client_router.post("/sessions/{session_id}/learn")
+def learn(session_id: str, data: LearnRequest, user=Depends(get_extension_user)):
+    """Answers the user typed on the form (sent when they submit it)."""
+
+    try:
+        return ext.learn_from_form(user, session_id, [i.model_dump() for i in data.items], data.page_host)
+    except LookupError as error:
+        # 410, not 404: the extension drops these answers instead of retrying.
+        raise HTTPException(status_code=410, detail=str(error))
 
 
 @client_router.post("/sessions/{session_id}/submitted")

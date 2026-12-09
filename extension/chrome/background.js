@@ -19,9 +19,10 @@ const BRIDGE_ID = "relay-bridge"
 const LEAVING_TRANSITIONS = new Set(["typed", "auto_bookmark", "generated", "keyword", "keyword_generated", "start_page"])
 
 class RelayError extends Error {
-  constructor(message, code) {
+  constructor(message, code, status) {
     super(message)
     this.code = code
+    this.status = status
   }
 }
 
@@ -103,7 +104,7 @@ async function api(path, { method = "GET", body, raw = false, auth = true } = {}
     const message =
       (data && (typeof data.detail === "string" ? data.detail : data.message)) ||
       (response.status === 429 ? "Too many tries. Wait a minute." : `Relay returned an error (${response.status}).`)
-    throw new RelayError(message, response.status === 404 ? "ended" : "error")
+    throw new RelayError(message, response.status === 404 ? "ended" : "error", response.status)
   }
   return raw ? response : response.json()
 }
@@ -279,6 +280,7 @@ function filenameFrom(disposition) {
 }
 
 async function fillBoundTab(bound, pageUrl) {
+  await flushLearnQueue().catch(() => undefined)
   const kit = await api(`sessions/${bound.sessionId}/kit`)
 
   let resume = null
@@ -297,7 +299,12 @@ async function fillBoundTab(bound, pageUrl) {
   await chrome.scripting.executeScript({ target: all, files: ["lib/fill.js"] })
   const scans = await chrome.scripting.executeScript({
     target: all,
-    func: () => globalThis.RelayFill.scan(document),
+    // Custom dropdowns are opened briefly to read their options.
+    func: async () => {
+      const found = globalThis.RelayFill.scan(document)
+      if (found.form) await globalThis.RelayFill.loadChoices(document, found.fields)
+      return found
+    },
   })
   const forms = scans.filter((frame) => frame.result && frame.result.form)
 
@@ -363,7 +370,14 @@ async function fillBoundTab(bound, pageUrl) {
     try {
       const [frame] = await chrome.scripting.executeScript({
         target: { tabId: bound.tabId, frameIds: [plan.frame.frameId] },
-        func: (fields, answersArg, resumeArg) => globalThis.RelayFill.apply(document, fields, answersArg, resumeArg),
+        func: async (fields, answersArg, resumeArg) => {
+          const done = await globalThis.RelayFill.apply(document, fields, answersArg, resumeArg)
+          // Learn the answers the user types here, when they press Submit.
+          globalThis.RelayFill.watchSubmit(document, (items) =>
+            chrome.runtime.sendMessage({ type: "frame-learn", items }).catch(() => undefined),
+          )
+          return done
+        },
         args: [plan.frame.result.fields, answers, resume],
       })
       result = frame && frame.result
@@ -382,6 +396,101 @@ async function fillBoundTab(bound, pageUrl) {
   const seen = new Set()
   summary.needsYou = summary.needsYou.filter((item) => !seen.has(item.label) && seen.add(item.label))
   return summary
+}
+
+/** Save the answers the user typed on the form (see RelayFill.captureAnswers). */
+// Answers that couldn't be saved (Relay offline, an old app version...) wait
+// here and are sent again on the next fill, for up to a day.
+const LEARN_QUEUE = "pendingLearn"
+const LEARN_MAX_AGE = 24 * 60 * 60 * 1000
+
+async function postLearn(entry) {
+  const reply = await api(`sessions/${entry.sessionId}/learn`, {
+    method: "POST",
+    body: { items: entry.items, page_host: entry.host || null },
+  })
+  return reply
+}
+
+async function queueLearn(entry) {
+  const { [LEARN_QUEUE]: queue = [] } = await chrome.storage.local.get(LEARN_QUEUE)
+  const kept = queue.filter((e) => Date.now() - e.at < LEARN_MAX_AGE).slice(-19)
+  kept.push(entry)
+  await chrome.storage.local.set({ [LEARN_QUEUE]: kept })
+}
+
+async function flushLearnQueue() {
+  const { [LEARN_QUEUE]: queue = [] } = await chrome.storage.local.get(LEARN_QUEUE)
+  if (!queue.length) return
+  const keep = []
+  let tries = 0
+  for (const entry of queue) {
+    if (Date.now() - entry.at >= LEARN_MAX_AGE) continue
+    // A few per fill, so retries never use up the rate limit.
+    if (++tries > 3) {
+      keep.push(entry)
+      continue
+    }
+    try {
+      await postLearn(entry)
+    } catch (error) {
+      // Rejected for good (bad data, session gone on the server): drop it.
+      const permanent = [400, 409, 410, 422].includes(error.status)
+      if (!permanent && error.code !== "not_paired") keep.push(entry)
+    }
+  }
+  await chrome.storage.local.set({ [LEARN_QUEUE]: keep })
+}
+
+/**
+ * Save the answers the user typed (see RelayFill.captureAnswers).
+ * Returns { saved } or { saved: 0, error, queued }.
+ */
+async function learnFromTab(bound, items, pageUrl) {
+  if (!Array.isArray(items) || !items.length) return { saved: 0 }
+  const clean = items.slice(0, 80).filter((item) => item && typeof item.label === "string" && item.label.trim())
+  if (!clean.length) return { saved: 0 }
+  const entry = { sessionId: bound.sessionId, items: clean, host: hostOf(pageUrl || "") || null, at: Date.now() }
+  try {
+    const reply = await postLearn(entry)
+    if (reply.learning === false) return { saved: 0, off: true }
+    return { saved: reply.saved || 0 }
+  } catch (error) {
+    if (error.code === "not_paired") return { saved: 0, error: error.message }
+    await queueLearn(entry)
+    return { saved: 0, queued: clean.length, error: error.message }
+  }
+}
+
+/** Tell the panel in the tab how saving the user's answers went. */
+function reportLearned(tabId, result) {
+  chrome.tabs.sendMessage(tabId, { type: "relay-learned", ...result }, { frameId: 0 }).catch(() => undefined)
+}
+
+async function captureFromTab(bound, pageUrl) {
+  const all = { tabId: bound.tabId, allFrames: true }
+  await chrome.scripting.executeScript({ target: all, files: ["lib/fill.js"] })
+  const frames = await chrome.scripting.executeScript({
+    target: all,
+    func: () => {
+      try {
+        return globalThis.RelayFill.captureAnswers(document)
+      } catch {
+        return []
+      }
+    },
+  })
+  const items = []
+  const seen = new Set()
+  for (const frame of frames) {
+    for (const item of frame.result || []) {
+      if (!seen.has(item.label)) {
+        seen.add(item.label)
+        items.push(item)
+      }
+    }
+  }
+  return learnFromTab(bound, items, pageUrl)
 }
 
 // ----------------------------------------------------------------- messages
@@ -417,6 +526,19 @@ async function handle(message, sender) {
     return openArmedJob(sessionId, sender.tab)
   }
 
+  // Any frame of the bound tab: the user pressed the form's Submit button.
+  if (type === "frame-learn") {
+    const bound = await getBound()
+    if (sender.id !== chrome.runtime.id || !sender.tab || !bound || bound.tabId !== sender.tab.id) return {}
+    try {
+      const result = await learnFromTab(bound, message.items, sender.tab.url)
+      reportLearned(sender.tab.id, result)
+      return result
+    } catch (error) {
+      return { saved: 0, error: error.message }
+    }
+  }
+
   // The panel in the bound job tab (content/panel.js)
   if (type && type.startsWith("panel-")) {
     const bound = await fromBoundTab(sender)
@@ -425,12 +547,14 @@ async function handle(message, sender) {
     try {
       if (type === "panel-fill") return { summary: await fillBoundTab(bound, sender.url) }
       if (type === "panel-submitted") {
+        // Keep the answers the user typed before the session closes.
+        const learned = await captureFromTab(bound, sender.url).catch((error) => ({ saved: 0, error: error.message }))
         const result = await api(`sessions/${bound.sessionId}/submitted`, {
           method: "POST",
           body: { page_host: hostOf(sender.url) },
         })
         await setBound(null)
-        return { done: true, status: result.status }
+        return { done: true, status: result.status, learned }
       }
       if (type === "panel-stop") {
         await api(`sessions/${bound.sessionId}/cancel`, { method: "POST" }).catch(() => undefined)

@@ -41,6 +41,7 @@ const byLabel = (fields, text) => fields.find((f) => f.label.includes(text))
 /** scan -> local answers + the given AI answers (by label) -> apply */
 async function fill(window, aiByLabel = {}, resume = null) {
   const { form, fields } = window.RelayFill.scan(window.document)
+  await window.RelayFill.loadChoices(window.document, fields)
   const { answers, ask } = window.RelayFill.localPlan(fields, KIT)
   for (const [label, answer] of Object.entries(aiByLabel)) {
     const field = byLabel(ask, label)
@@ -235,4 +236,179 @@ test("finds the apply email, including Cloudflare-protected addresses and the su
   assert.equal(found.emails[0].email, "techjobs@fluencetraining.com")
   assert.equal(found.subject, "Full-Stack Developer @ Fluence International, Inc.")
   assert.ok(!found.emails.some((e) => e.email === "press@example.com"), "unrelated addresses are ignored")
+})
+
+/**
+ * A stand-in for React-Select (what Greenhouse uses): the input is inside a
+ * "control" box, options exist only while the menu is open, the chosen
+ * value shows in a separate element. searchable=false gives a read-only
+ * input; load(query) gives options after typing, like a school search.
+ */
+function reactSelect(window, { id, options = [], searchable = false, load = null }) {
+  const d = window.document
+  const container = d.getElementById(`${id}-box`)
+  container.innerHTML =
+    `<div class="select__control"><div class="select__value-container"><div class="select__placeholder">Select...</div>` +
+    `<input id="${id}" role="combobox" aria-autocomplete="list" aria-expanded="false" ${searchable ? "" : "readonly inputmode=\"none\""}></div></div>`
+  const control = container.querySelector(".select__control")
+  const input = d.getElementById(id)
+  const state = { value: null }
+  let menu = null
+  const close = () => {
+    if (menu) menu.remove()
+    menu = null
+  }
+  const show = (items) => {
+    close()
+    menu = d.createElement("div")
+    menu.className = "select__menu"
+    menu.innerHTML = items.length
+      ? items.map((o) => `<div class="select__option">${o}</div>`).join("")
+      : '<div class="select__menu-notice">No options</div>'
+    for (const el of menu.querySelectorAll(".select__option")) {
+      el.addEventListener("click", () => {
+        state.value = el.textContent
+        control.querySelector(".select__value-container").firstChild.outerHTML = `<div class="select__single-value">${el.textContent}</div>`
+        input.value = ""
+        close()
+      })
+    }
+    container.appendChild(menu)
+  }
+  control.addEventListener("mousedown", () => {
+    if (d.activeElement === input) show(load ? [] : options)
+  })
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") close()
+  })
+  input.addEventListener("input", () => {
+    if (load) setTimeout(() => show(load(input.value)), 300)
+    else show(options.filter((o) => o.toLowerCase().includes(input.value.toLowerCase())))
+  })
+  return state
+}
+
+test("custom dropdowns (React-Select): options are read, the AI's choice is clicked", async () => {
+  const window = load(`
+    <form>
+      <label for="first_name">First Name *</label><input id="first_name">
+      <label for="email">Email *</label><input id="email">
+      <div class="field"><label for="school">School</label><div id="school-box"></div></div>
+      <div class="field"><label for="degree">Degree</label><div id="degree-box"></div></div>
+      <div class="field"><label for="math">How did you perform in mathematics at high school? *</label><div id="math-box"></div></div>
+      <div class="field"><label for="country">In which country do you currently work? *</label><div id="country-box"></div></div>
+      <div class="field"><label for="ai">During this application process I agree to use only my own words *</label><div id="ai-box"></div></div>
+      <div class="field"><label for="nat">Please indicate your nationality *</label><div id="nat-box"></div></div>
+    </form>`)
+  const school = reactSelect(window, {
+    id: "school",
+    searchable: true,
+    load: (q) => (q.toLowerCase().startsWith("univ") ? ["University of Lahore", "University of the Punjab"] : []),
+  })
+  const degree = reactSelect(window, { id: "degree", options: ["High School", "Bachelor's Degree", "Master's Degree"] })
+  const math = reactSelect(window, { id: "math", options: ["Top 10%", "Above average", "Average"] })
+  const country = reactSelect(window, { id: "country", searchable: true, options: ["Germany", "Pakistan", "Poland"] })
+  const ai = reactSelect(window, { id: "ai", options: ["Acknowledge/Confirm"] })
+  const nat = reactSelect(window, { id: "nat", searchable: true, options: ["German", "Pakistani"] })
+
+  const { ask, fields, result } = await fill(window, {
+    School: { status: "sure", value: "University of the Punjab" },
+    Degree: { status: "sure", choices: ["Bachelor's Degree"] },
+    mathematics: { status: "unknown", note: "Not in your resume." },
+  })
+
+  // Options were read from the opened menus (and the menus closed again).
+  assert.deepEqual(plain(byLabel(ask, "Degree").options), ["High School", "Bachelor's Degree", "Master's Degree"])
+  assert.equal(byLabel(ask, "Degree").searchable, false)
+  assert.equal(window.document.querySelector(".select__menu"), null)
+
+  assert.equal(school.value, "University of the Punjab", "searched, then picked")
+  assert.equal(degree.value, "Bachelor's Degree")
+  assert.equal(country.value, "Pakistan", "the candidate's country, picked locally")
+  assert.equal(math.value, null)
+  assert.equal(ai.value, null, "consent left to the candidate")
+  assert.equal(nat.value, null, "nationality left to the candidate")
+  assert.ok(!ask.some((f) => /own words|nationality/.test(f.label)), ask.map((f) => f.label).join(" | "))
+
+  // Marks go on the visible box, not the hidden input.
+  const markOf = (id) => window.document.getElementById(`${id}-box`).querySelector(".select__control").getAttribute("data-relay-filled")
+  assert.equal(markOf("degree"), "sure")
+  assert.equal(markOf("math"), "unknown")
+  assert.equal(markOf("ai"), "unknown")
+  const needs = result.needsYou.map((n) => n.label)
+  assert.ok(needs.some((l) => /mathematics/.test(l)) && needs.some((l) => /own words/.test(l)) && needs.some((l) => /nationality/.test(l)), needs.join(" | "))
+  assert.ok(fields.every((f) => f.kind !== "combobox" || f.answered === false))
+
+  // The user picks the answers Relay left; on submit, only theirs is kept
+  // (not the AI's unchanged picks, consent or nationality).
+  const pick = (id, text) => {
+    const box = window.document.getElementById(`${id}-box`)
+    box.querySelector(".select__value-container").firstChild.outerHTML = `<div class="select__single-value">${text}</div>`
+  }
+  pick("math", "Top 10%")
+  pick("ai", "Yes")
+  pick("nat", "Pakistani")
+  const captured = plain(window.RelayFill.captureAnswers(window.document))
+  assert.deepEqual(captured, [
+    { label: "How did you perform in mathematics at high school?", type: "combobox", value: "Top 10%" },
+  ])
+})
+
+test("a dropdown that already has a value is left alone", async () => {
+  const window = load(`
+    <form>
+      <label for="first_name">First Name</label><input id="first_name">
+      <label for="email">Email</label><input id="email">
+      <div class="field"><label for="degree">Degree</label><div id="degree-box"></div></div>
+    </form>`)
+  reactSelect(window, { id: "degree", options: ["High School", "Bachelor's Degree"] })
+  window.document.querySelector("#degree-box .select__placeholder").outerHTML = '<div class="select__single-value">High School</div>'
+  const { fields } = await fill(window)
+  assert.equal(byLabel(fields, "Degree").answered, true)
+})
+
+test("on submit, only answers the user typed or changed are captured", async () => {
+  const window = load(`
+    <form>
+      <label for="first_name">First Name</label><input id="first_name">
+      <label for="email">Email</label><input id="email">
+      <label for="why">Why do you want to work here?</label><textarea id="why"></textarea>
+      <label for="math">How did you perform in mathematics at high school?</label>
+      <select id="math"><option value="">Select...</option><option>Top 10%</option><option>Average</option></select>
+      <fieldset><legend>Are you willing to travel 2-4 times a year?</legend>
+        <label><input type="radio" name="travel" value="y"> Yes</label>
+        <label><input type="radio" name="travel" value="n"> No</label></fieldset>
+      <label for="kept">What is your favourite language?</label><input id="kept">
+      <label for="g">Gender</label><select id="g"><option value="">Select</option><option>Female</option></select>
+      <label><input type="checkbox" id="consent"> I agree to the privacy policy</label>
+      <button type="submit" id="go">Submit application</button>
+    </form>`)
+  const d = window.document
+  await fill(window, {
+    "Why do you want": { status: "check", value: "I like the product." },
+    "favourite language": { status: "sure", value: "Python" },
+  })
+
+  // The user answers what Relay couldn't, and rewrites one AI answer.
+  d.getElementById("math").value = "Top 10%"
+  d.querySelector("input[name=travel][value=y]").checked = true
+  d.getElementById("why").value = "I have used Ubuntu for years."
+  d.getElementById("g").value = "Female"
+  d.getElementById("consent").checked = true
+
+  const items = plain(window.RelayFill.captureAnswers(d))
+  assert.deepEqual(items.map((i) => i.label).sort(), [
+    "Are you willing to travel 2-4 times a year?",
+    "How did you perform in mathematics at high school?",
+    "Why do you want to work here?",
+  ])
+  assert.deepEqual(items.find((i) => i.label.startsWith("How did")).choices, ["Top 10%"])
+  assert.deepEqual(items.find((i) => i.label.startsWith("Are you")).choices, ["Yes"])
+  assert.equal(items.find((i) => i.label.startsWith("Why")).value, "I have used Ubuntu for years.")
+
+  // Page scripts can't trigger the capture (only real clicks count).
+  let sent = null
+  window.RelayFill.watchSubmit(d, (captured) => (sent = captured))
+  d.getElementById("go").click()
+  assert.equal(sent, null)
 })

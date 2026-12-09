@@ -1,5 +1,6 @@
 from sqlalchemy import select
 
+from core.config import settings
 from database.connection import SessionLocal
 from database.models import Job, JobMatch
 
@@ -174,6 +175,13 @@ def get_user_matches(
 
         if min_score is not None:
             statement = statement.where(JobMatch.score >= min_score)
+
+        # Jobs from disabled sources disappear unless already applied to.
+        disabled = settings.disabled_job_sources
+        if disabled:
+            statement = statement.where(
+                (Job.source.notin_(disabled)) | (JobMatch.status == "applied")
+            )
 
         statement = statement.order_by(
             JobMatch.score.desc(),

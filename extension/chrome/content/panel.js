@@ -140,6 +140,15 @@
     status.style.display = ""
   }
 
+  // How saving the user's own answers went (see background.js learnFromTab).
+  function learnedText(result) {
+    if (!result) return ""
+    if (result.saved) return ` Saved ${result.saved} of your answer${result.saved === 1 ? "" : "s"} for next time.`
+    if (result.queued) return ` Couldn't save your answers yet (${result.error}). Relay will try again on the next fill.`
+    if (result.error) return ` Couldn't save your answers: ${result.error}`
+    return ""
+  }
+
   function finish(message, kind = "ok") {
     actions.remove()
     after.remove()
@@ -200,8 +209,12 @@
       { heading: "Check these (orange outline):", cls: "check", items: s.check || [] },
       { heading: "Needs you (red outline):", cls: "needs", items: s.needsYou || [] },
     ]
+    const learnNote = s.needsYou.length
+      ? "Answer these yourself. When you submit, Relay remembers your answers for next time."
+      : ""
     if ((s.check || []).length || s.needsYou.length) {
       setStatus("", title, null, sections)
+      if (learnNote) status.appendChild(el("div", { class: "legend", text: learnNote }))
     } else {
       setStatus("ok", `${title} Check everything, then press the site's Submit button.`)
     }
@@ -226,7 +239,7 @@
       submittedButton.disabled = false
       return setStatus("error", response.error)
     }
-    finish("Marked as submitted in Relay. Good luck!")
+    finish(`Marked as submitted in Relay.${learnedText(response.learned)} Good luck!`)
   })
 
   onClick(stopButton, async () => {
@@ -235,6 +248,10 @@
   })
 
   chrome.runtime.onMessage.addListener((message) => {
+    if (message && message.type === "relay-learned") {
+      const text = learnedText(message).trim()
+      if (text) status.appendChild(el("div", { class: "legend", text }))
+    }
     if (message && message.type === "relay-unbound") host.remove()
   })
 

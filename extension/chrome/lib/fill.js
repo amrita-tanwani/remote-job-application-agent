@@ -23,7 +23,7 @@
   const MAX_FIELDS = 80
 
   const SENSITIVE =
-    /\b(gender|sex|race|racial|ethnic\w*|hispanic|latin[oax]|veteran|disabilit\w*|pronouns?|sexual|orientation|transgender|date of birth|birth ?date|dob|age|social security|ssn|national (id|insurance)|passport|religio\w*|marital|criminal|convict\w*|arrest\w*|felony|background check|drug test)\b/i
+    /\b(gender|sex|race|racial|ethnic\w*|hispanic|latin[oax]|veteran|disabilit\w*|pronouns?|sexual|orientation|transgender|date of birth|birth ?date|dob|age|social security|ssn|national (id|insurance)|nationalit\w*|citizenship|passport|religio\w*|marital|criminal|convict\w*|arrest\w*|felony|background check|drug test)\b/i
   const CONSENT =
     /\b(consent|i agree|agree to|privacy policy|terms (and|&) conditions|terms of (use|service)|acknowledge|certify|attest|gdpr|data processing|text messages?|sms|whatsapp|marketing)\b/i
 
@@ -242,6 +242,7 @@
     let description = containerText
     if (label && description.startsWith(label)) description = description.slice(label.length)
     else description = description.replace(label, "")
+    description = description.replace(/\b(select|choose)\s*(one|an option)?\s*\.\.\.|start typing\.*/gi, " ")
     return { label: cut(label, 300), description: cut(description, 400), raw: raw || "" }
   }
 
@@ -417,9 +418,13 @@
 
     // Text inputs, text areas, dropdowns, type-ahead inputs, file uploads.
     doc.querySelectorAll("input, textarea, select").forEach((el) => {
-      if (seen.has(el) || el.disabled || el.readOnly) return
+      if (seen.has(el) || el.disabled) return
       const type = (el.getAttribute("type") || "").toLowerCase()
       const tagName = el.tagName
+      const combobox =
+        tagName === "INPUT" &&
+        (el.getAttribute("role") === "combobox" || ["list", "both"].includes(el.getAttribute("aria-autocomplete")))
+      if (el.readOnly && !combobox) return
 
       if (tagName === "INPUT" && type === "file") {
         const own = ownLabel(el)
@@ -443,7 +448,6 @@
       if (tagName === "INPUT" && !TEXT_TYPES.has(type)) return
       if (isHidden(el)) return
 
-      const combobox = el.getAttribute("role") === "combobox" || ["list", "both"].includes(el.getAttribute("aria-autocomplete"))
       const d = describe([el])
       const hints = attributeHints(el)
       let kind = tagName === "SELECT" ? "select" : tagName === "TEXTAREA" ? "textarea" : combobox ? "combobox" : "text"
@@ -456,7 +460,8 @@
         hints,
         required: isRequired([el], d.raw),
         options: tagName === "SELECT" ? Array.from(el.options).filter((o) => !isPlaceholderOption(o)).map((o) => clean(o.textContent)).slice(0, 80) : [],
-        answered: tagName === "SELECT" ? selectHasChoice(el) : Boolean(el.value && el.value.trim()),
+        answered:
+          tagName === "SELECT" ? selectHasChoice(el) : Boolean(el.value && el.value.trim()) || (combobox && Boolean(comboValue(el))),
         maxLength: el.maxLength > 0 ? el.maxLength : null,
       }
       field.key = classify(field.label, hints, el)
@@ -509,7 +514,18 @@
         continue
       }
       const value = field.key ? candidateValue(field.key, field, kit) : null
-      if (value != null && ["text", "textarea", "combobox"].includes(field.kind)) {
+      if (value != null && field.kind === "combobox" && field.options.length) {
+        const option = field.options.find((o) => optionScore(o, value) >= 2)
+        if (option || field.searchable) {
+          answers[field.id] = { status: "sure", choices: [option || value] }
+          continue
+        }
+      }
+      if (value != null && ["text", "textarea"].includes(field.kind)) {
+        answers[field.id] = { status: "sure", value }
+        continue
+      }
+      if (value != null && field.kind === "combobox" && !field.options.length) {
         answers[field.id] = { status: "sure", value }
         continue
       }
@@ -539,6 +555,7 @@
       description: field.description ? cut(field.description, 600) : undefined,
       type,
       options: field.options.slice(0, 80).map((o) => cut(o, 200)),
+      searchable: field.kind === "combobox" ? Boolean(field.searchable) : undefined,
       required: Boolean(field.required),
       max_length: field.maxLength || undefined,
     }
@@ -593,38 +610,140 @@
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+  // Custom dropdowns (React-Select and the like): the input sits in a
+  // "control" box, the chosen value is shown in a separate element, and the
+  // options exist only while the menu is open.
+  function comboControl(input) {
+    const control = input.closest("[class*='control']")
+    if (control && control !== input && !controlsIn(control).some((c) => c !== input)) return control
+    return input.parentElement || input
+  }
+
+  function comboValue(input) {
+    const shown = comboControl(input).querySelector(
+      "[class*='single-value'], [class*='singleValue'], [class*='multi-value'], [class*='multiValue']",
+    )
+    return shown ? clean(shown.textContent) : ""
+  }
+
+  function isTypeable(input) {
+    return !input.readOnly && input.getAttribute("inputmode") !== "none"
+  }
+
+  const NOT_OPTIONS = /^(no options|no results( found)?|nothing found|loading\W*|searching\W*|type to search\W*|start typing\W*)$/i
+
   function visibleOptions(input) {
     const doc = input.ownerDocument
     const ids = [input.getAttribute("aria-controls"), input.getAttribute("aria-owns")].filter(Boolean).join(" ").split(/\s+/)
     const lists = ids.map((id) => id && doc.getElementById(id)).filter(Boolean)
-    const pool = lists.length ? lists.flatMap((l) => Array.from(l.querySelectorAll("[role='option']"))) : Array.from(doc.querySelectorAll("[role='option']"))
-    return pool.filter((o) => !o.closest("select") && !isHidden(o) && clean(o.textContent))
+    let pool = lists.flatMap((l) => Array.from(l.querySelectorAll("[role='option']")))
+    if (!pool.length) {
+      // Menus without ARIA roles render next to the control.
+      const container = comboControl(input).parentElement
+      if (container) {
+        pool = Array.from(container.querySelectorAll("[role='option'], [class*='__option'], [class*='-option']")).filter(
+          (o) => !o.querySelector("[role='option'], [class*='__option']"),
+        )
+      }
+    }
+    if (!pool.length && !lists.length) pool = Array.from(doc.querySelectorAll("[role='option']"))
+    return pool.filter((o) => {
+      const text = clean(o.textContent)
+      return text && !NOT_OPTIONS.test(text) && !o.closest("select") && !isHidden(o)
+    })
+  }
+
+  function key(el, name) {
+    const codes = { ArrowDown: 40, Escape: 27 }
+    el.dispatchEvent(
+      new (win(el).KeyboardEvent)("keydown", { key: name, code: name, keyCode: codes[name], which: codes[name], bubbles: true, cancelable: true }),
+    )
+  }
+
+  async function waitForOptions(input, tries) {
+    for (let i = 0; i < tries; i += 1) {
+      await sleep(100)
+      const options = visibleOptions(input)
+      if (options.length) return options
+    }
+    return []
+  }
+
+  async function openCombo(input) {
+    input.focus()
+    pointerClick(comboControl(input))
+    let options = await waitForOptions(input, 5)
+    if (!options.length) {
+      key(input, "ArrowDown")
+      options = await waitForOptions(input, 5)
+    }
+    return options
+  }
+
+  function closeCombo(input) {
+    key(input, "Escape")
+    if (input.ownerDocument.activeElement === input) input.blur()
+  }
+
+  /** Read each custom dropdown's options (opens and closes it). */
+  async function loadChoices(doc, fields) {
+    for (const field of fields) {
+      if (field.kind !== "combobox" || field.answered || field.blocked || field.options.length) continue
+      const input = doc.querySelector(`[data-relay-id="${field.id}"]`)
+      if (!input) continue
+      try {
+        const options = await openCombo(input)
+        field.options = Array.from(new Set(options.map((o) => cut(o.textContent, 200)))).slice(0, 80)
+      } catch {
+        field.options = []
+      }
+      // Type-ahead lists may show only some options until you type.
+      field.searchable = isTypeable(input)
+      closeCombo(input)
+      await sleep(50)
+    }
+    return fields
+  }
+
+  function bestOption(options, text) {
+    let best = null
+    options.forEach((o) => {
+      const t = clean(o.textContent)
+      const score = Math.max(optionScore(t, text), similarity(t, text) >= 0.6 ? 1.5 : 0)
+      if (score > (best ? best.score : 0)) best = { score, o }
+    })
+    return best && best.score >= 1.5 ? best.o : null
   }
 
   async function fillCombobox(input, text) {
-    input.focus()
-    fire(input, "focus")
-    pointerClick(input)
-    setValue(input, text)
-    let options = []
-    for (let i = 0; i < 20 && !options.length; i += 1) {
-      await sleep(150)
-      options = visibleOptions(input)
+    let choice = bestOption(await openCombo(input), text)
+    let typed = false
+    if (!choice && isTypeable(input)) {
+      // Search: results may come from the network.
+      setValue(input, text)
+      typed = true
+      let last = -1
+      let steady = 0
+      for (let i = 0; i < 30 && !choice; i += 1) {
+        await sleep(150)
+        const options = visibleOptions(input)
+        choice = bestOption(options, text)
+        steady = options.length && options.length === last ? steady + 1 : 0
+        last = options.length
+        if (steady >= 4) break
+      }
     }
-    let best = null
-    options.forEach((o) => {
-      const score = Math.max(optionScore(o.textContent, text), similarity(o.textContent, text) >= 0.6 ? 1.5 : 0)
-      if (score > (best ? best.score : 0)) best = { score, o }
-    })
-    if (!best || best.score < 1.5) {
-      setValue(input, "")
-      fire(input, "blur")
+    if (!choice) {
+      if (typed) setValue(input, "")
+      closeCombo(input)
       return false
     }
-    pointerClick(best.o)
-    await sleep(200)
-    fire(input, "blur")
-    return true
+    if (choice.scrollIntoView) choice.scrollIntoView({ block: "nearest" })
+    pointerClick(choice)
+    await sleep(250)
+    const done = Boolean(comboValue(input)) || Boolean(input.value && input.value.trim()) || !choice.isConnected
+    if (input.ownerDocument.activeElement === input) input.blur()
+    return done
   }
 
   function decodeBase64(base64) {
@@ -692,10 +811,16 @@
       const targets = els(field.id)
       if (!targets.length) continue
 
+      const markTarget = ["radio", "buttons", "checkbox_group"].includes(field.kind)
+        ? fieldContainer(targets)
+        : field.kind === "combobox"
+          ? comboControl(targets[0])
+          : targets[0]
+
       if (!answer || answer.status === "unknown") {
         if (field.required || (answer && answer.note && !field.blocked)) {
           result.needsYou.push({ label, note: answer ? answer.note || "" : "", required: Boolean(field.required) })
-          mark(field.kind === "radio" || field.kind === "buttons" || field.kind === "checkbox_group" ? fieldContainer(targets) : targets[0], "unknown")
+          mark(markTarget, "unknown")
         }
         continue
       }
@@ -746,8 +871,10 @@
         ok = false
       }
 
-      const markTarget = ["radio", "buttons", "checkbox_group"].includes(field.kind) ? fieldContainer(targets) : targets[0]
       if (ok) {
+        // What Relay put here: on submit, only answers the user typed or
+        // changed are learned.
+        targets[0].setAttribute("data-relay-set", signature(readValue(field, targets)))
         mark(markTarget, answer.status === "check" ? "check" : "sure")
         result.filled.push(label)
         if (answer.status === "check") result.check.push({ label, note: answer.note || "" })
@@ -777,6 +904,115 @@
       if (f !== target && f.required && !f.answered) result.needsYou.push({ label: cut(f.label, 90), note: "File upload.", required: true })
     }
     return result
+  }
+
+  // ------------------------------------------- learning the user's answers
+
+  /** The field's current answer: { value } or { choices }, or null if empty. */
+  function readValue(field, els) {
+    const el = els[0]
+    if (!el) return null
+    if (field.kind === "text" || field.kind === "textarea") {
+      const v = String(el.value || "").trim()
+      return v ? { value: v } : null
+    }
+    if (field.kind === "combobox") {
+      const v = comboValue(el) || String(el.value || "").trim()
+      return v ? { value: v } : null
+    }
+    if (field.kind === "select") {
+      const option = el.options[el.selectedIndex]
+      return option && !isPlaceholderOption(option) ? { choices: [clean(option.textContent)] } : null
+    }
+    if (field.kind === "radio" || field.kind === "buttons") {
+      const chosen = els.find(isChosen)
+      return chosen ? { choices: [field.kind === "radio" ? optionText(chosen) : clean(chosen.textContent)] } : null
+    }
+    if (field.kind === "checkbox_group") {
+      const chosen = els.filter((e) => e.checked)
+      return chosen.length ? { choices: chosen.map(optionText) } : null
+    }
+    return null
+  }
+
+  const signature = (value) => (value ? JSON.stringify(value) : "")
+
+  // Filled from the resume: nothing to learn.
+  const PROFILE_KEYS = new Set([
+    "first_name", "last_name", "full_name", "email", "phone", "linkedin", "github",
+    "portfolio", "country", "location", "current_title", "cover_note",
+  ])
+
+  /**
+   * Questions the user answered themselves (or changed) on this form.
+   * Never: personal/demographic, legal or consent questions, resume
+   * details, files, single tick boxes.
+   */
+  function captureAnswers(doc) {
+    const { fields } = scan(doc)
+    const items = []
+    for (const field of fields) {
+      if (field.kind === "file" || field.kind === "checkbox" || field.blocked || PROFILE_KEYS.has(field.key)) continue
+      if (!field.label || field.label.length < 3) continue
+      const els = Array.from(doc.querySelectorAll(`[data-relay-id="${field.id}"]`))
+      const now = readValue(field, els)
+      if (!now) continue
+      if (els[0].getAttribute("data-relay-set") === signature(now)) continue
+      const item = { label: cut(field.label, 400), type: forAI(field, "").type }
+      // A picked dropdown value can show up as the "description": skip it.
+      const answerText = now.choices ? now.choices.join(" ") : String(now.value)
+      if (field.description && !field.description.includes(answerText)) item.description = cut(field.description, 600)
+      if (now.choices) item.choices = now.choices.slice(0, 20).map((c) => cut(c, 200))
+      else item.value = String(now.value).slice(0, 5000)
+      items.push(item)
+      if (items.length >= 80) break
+    }
+    return items
+  }
+
+  const SUBMIT_TEXT = /\b(submit|send)\b|^apply( now)?$|submit application/i
+
+  /**
+   * When the user presses the form's Submit button, send what they typed.
+   * Only real clicks count (the page's own scripts can't trigger it).
+   */
+  function watchSubmit(doc, send) {
+    const root = doc.documentElement
+    if (!root || root.hasAttribute("data-relay-watch")) return
+    root.setAttribute("data-relay-watch", "")
+    let last = 0
+    const capture = () => {
+      if (Date.now() - last < 3000) return
+      last = Date.now()
+      let items = []
+      try {
+        items = captureAnswers(doc)
+      } catch {
+        return
+      }
+      if (items.length) send(items)
+    }
+    // Not the "submit" event: it is trusted even when a page script clicks
+    // the button. A real click, or Enter in a form field, is the user's.
+    doc.addEventListener(
+      "keydown",
+      (event) => {
+        const target = event.target
+        if (event.isTrusted && event.key === "Enter" && target && target.tagName === "INPUT" && target.form) capture()
+      },
+      true,
+    )
+    doc.addEventListener(
+      "click",
+      (event) => {
+        if (!event.isTrusted || !event.target || !event.target.closest) return
+        const button = event.target.closest("button, input[type='submit'], [role='button']")
+        if (!button) return
+        const text = clean(button.textContent || button.value || button.getAttribute("aria-label"))
+        if (button.type === "submit" || SUBMIT_TEXT.test(text)) capture()
+      },
+      true,
+    )
   }
 
   // ------------------------------------------------- applications by email
@@ -835,12 +1071,13 @@
   async function fillDocument(doc, kit, resume, extraAnswers) {
     const { form, fields } = scan(doc)
     if (!form) return { form: false, filled: [], check: [], needsYou: [], resume: "not_needed" }
+    await loadChoices(doc, fields)
     const { answers } = localPlan(fields, kit)
     const result = await apply(doc, fields, { ...(extraAnswers || {}), ...answers }, resume)
     return { form: true, ...result }
   }
 
-  const api = { scan, localPlan, forAI, apply, findApplyEmail, fillDocument, _internal: { similarity, classify, decodeCloudflare } }
+  const api = { scan, loadChoices, localPlan, captureAnswers, watchSubmit, forAI, apply, findApplyEmail, fillDocument, _internal: { similarity, classify, decodeCloudflare } }
   root.RelayFill = api
   if (typeof module !== "undefined" && module.exports) module.exports = api
 })(typeof globalThis !== "undefined" ? globalThis : this)
