@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { api, ApiError, json } from "@/lib/api"
+import type { StandardAnswers } from "@/lib/standard-answers"
 import type {
   Application,
   Approval,
@@ -34,6 +35,9 @@ export const keys = {
   application: (id: number) => ["application", id] as const,
   audit: (type?: string) => ["audit", type ?? "all"] as const,
   extensionConnections: ["extension-connections"] as const,
+  standardAnswers: ["standard-answers"] as const,
+  mailSettings: ["mail-settings"] as const,
+  emailApply: (id: number) => ["email-apply", id] as const,
 }
 
 /** 404 means "not created yet" for the resume and preferences. */
@@ -320,5 +324,123 @@ export function useStartApplySession() {
   return useMutation({
     mutationFn: (applicationId: number) =>
       api<ApplySession>(`applications/${applicationId}/apply-session`, { method: "POST" }),
+  })
+}
+
+// ------------------------------------------------------------ saved answers
+
+export const useStandardAnswers = () =>
+  useQuery({
+    queryKey: keys.standardAnswers,
+    queryFn: () => api<{ answers: StandardAnswers }>("preferences/answers").then((r) => r.answers),
+  })
+
+/** Merge: a value replaces the saved one, "" removes it. */
+export function useSaveStandardAnswers() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (changes: StandardAnswers) =>
+      api<{ answers: StandardAnswers }>("preferences/answers", { method: "PATCH", body: json(changes) }),
+    onSuccess: (data) => qc.setQueryData(keys.standardAnswers, data.answers),
+  })
+}
+
+// ------------------------------------------------------------- email apply
+
+export type MailProvider = "gmail" | "outlook" | "zoho" | "custom"
+
+export type MailSettings = {
+  provider: MailProvider
+  smtp_host: string
+  smtp_port: number
+  security: "starttls" | "ssl"
+  username: string
+  from_email: string
+  from_name: string | null
+  has_password: boolean
+  verified_at: string | null
+  updated_at: string | null
+}
+
+export type MailSettingsInput = {
+  provider: MailProvider
+  username: string
+  password?: string
+  from_email?: string
+  from_name?: string
+  smtp_host?: string
+  smtp_port?: number
+  security?: "starttls" | "ssl"
+}
+
+export const useMailSettings = () =>
+  useQuery({
+    queryKey: keys.mailSettings,
+    queryFn: () => api<{ settings: MailSettings | null }>("mail/settings").then((r) => r.settings),
+  })
+
+export function useSaveMailSettings() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (input: MailSettingsInput) =>
+      api<{ settings: MailSettings }>("mail/settings", { method: "PUT", body: json(input) }),
+    onSuccess: (data) => {
+      qc.setQueryData(keys.mailSettings, data.settings)
+      qc.invalidateQueries({ queryKey: ["email-apply"] })
+    },
+  })
+}
+
+export function useTestMailSettings() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => api<{ ok: boolean; settings: MailSettings }>("mail/settings/test", { method: "POST" }),
+    onSuccess: (data) => qc.setQueryData(keys.mailSettings, data.settings),
+  })
+}
+
+export function useDeleteMailSettings() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => api("mail/settings", { method: "DELETE" }),
+    onSuccess: () => {
+      qc.setQueryData(keys.mailSettings, null)
+      qc.invalidateQueries({ queryKey: ["email-apply"] })
+    },
+  })
+}
+
+export type EmailApply = {
+  application_id: number
+  status: string
+  job: { title: string; company: string; apply_url: string; source: string }
+  candidates: { email: string; source: "description" | "page"; context: string; page_host?: string | null }[]
+  subject: string
+  subject_from_posting: boolean
+  body: string
+  instructions: string[]
+  ai_traps: string[]
+  attachment: { available: boolean; file_name: string | null }
+  mail: MailSettings | null
+  sent: { to: string; subject: string; at: string; from: string; resume_attached: boolean } | null
+}
+
+export const useEmailApply = (applicationId: number, enabled = true) =>
+  useQuery({
+    queryKey: keys.emailApply(applicationId),
+    queryFn: () => api<EmailApply>(`applications/${applicationId}/email-apply`),
+    enabled,
+  })
+
+export function useSendApplicationEmail() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, ...body }: { id: number; to: string; subject: string; body: string; attach_resume: boolean }) =>
+      api<{ status: string }>(`applications/${id}/send-email`, { method: "POST", body: json(body) }),
+    onSuccess: (_, { id }) => {
+      qc.invalidateQueries({ queryKey: keys.application(id) })
+      qc.invalidateQueries({ queryKey: keys.emailApply(id) })
+      qc.invalidateQueries({ queryKey: ["applications"] })
+    },
   })
 }

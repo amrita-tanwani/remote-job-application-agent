@@ -1,5 +1,6 @@
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 
 from core.dependencies import get_current_user
@@ -12,6 +13,13 @@ from services.extension_service import (
     arm_apply_session,
     end_sessions_for_application,
 )
+from core.secret_box import SecretUnavailable
+from services.email_apply_service import (
+    EmailApplyError,
+    get_email_apply,
+    send_application_email,
+)
+from services.mail_service import MailError
 from database.connection import SessionLocal
 from database.models import Application, Job
 
@@ -144,3 +152,50 @@ def start_apply_session(
         raise HTTPException(status_code=404, detail=str(error))
     except ApplySessionError as error:
         raise HTTPException(status_code=409, detail=str(error))
+
+
+class SendEmailRequest(BaseModel):
+    to: str = Field(min_length=3, max_length=254)
+    subject: str = Field(min_length=1, max_length=250)
+    body: str = Field(min_length=1, max_length=20000)
+    attach_resume: bool = True
+
+
+@router.get("/{application_id}/email-apply")
+def email_apply(
+    application_id: int,
+    current_user=Depends(get_current_user),
+):
+    """For jobs that take applications by email: where to send it, the
+    subject the posting asks for, a draft from the approved cover note,
+    and any instructions in the posting."""
+
+    try:
+        return get_email_apply(current_user, application_id)
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+
+
+@router.post("/{application_id}/send-email")
+def send_email(
+    application_id: int,
+    data: SendEmailRequest,
+    current_user=Depends(get_current_user),
+):
+    """Send the application from the user's own mailbox, then mark it submitted."""
+
+    try:
+        return send_application_email(
+            current_user,
+            application_id,
+            to=data.to,
+            subject=data.subject,
+            body=data.body,
+            attach_resume=data.attach_resume,
+        )
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error))
+    except EmailApplyError as error:
+        raise HTTPException(status_code=409, detail=str(error))
+    except (MailError, SecretUnavailable) as error:
+        raise HTTPException(status_code=502, detail=str(error))

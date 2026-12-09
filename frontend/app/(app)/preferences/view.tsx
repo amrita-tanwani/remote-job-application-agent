@@ -9,6 +9,7 @@ import { toast } from "sonner"
 
 import { Field } from "@/components/app/field"
 import { SenioritySelect } from "@/components/app/seniority-select"
+import { StandardAnswersPanel } from "@/components/app/standard-answers-panel"
 import { TagInput } from "@/components/app/tag-input"
 import { ErrorState, PageHeader, Panel } from "@/components/app/ui-bits"
 import { Button } from "@/components/ui/button"
@@ -192,6 +193,7 @@ export default function PreferencesView() {
           )}
         />
       )}
+      <StandardAnswersPanel />
     </div>
   )
 }

@@ -24,6 +24,7 @@ import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -132,14 +133,19 @@ function UserMenu() {
         <ChevronsUpDown className="size-3.5 text-muted-foreground" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="top" className="w-56">
-        <DropdownMenuLabel className="truncate">{me?.email}</DropdownMenuLabel>
+        {/* Base UI: a menu label must sit inside a group. */}
+        <DropdownMenuGroup>
+          <DropdownMenuLabel className="truncate">{me?.email ?? "Account"}</DropdownMenuLabel>
+        </DropdownMenuGroup>
         <DropdownMenuSeparator />
-        <DropdownMenuItem render={<Link href="/settings" />}>
-          <Settings /> Settings
-        </DropdownMenuItem>
-        <DropdownMenuItem onClick={signOut}>
-          <LogOut /> Sign out
-        </DropdownMenuItem>
+        <DropdownMenuGroup>
+          <DropdownMenuItem render={<Link href="/settings" />}>
+            <Settings /> Settings
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={signOut}>
+            <LogOut /> Sign out
+          </DropdownMenuItem>
+        </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   )

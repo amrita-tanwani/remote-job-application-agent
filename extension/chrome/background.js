@@ -9,6 +9,8 @@
  *   application". Never presses Submit.
  */
 
+import "./lib/fill.js"
+
 const VERSION = chrome.runtime.getManifest().version
 const DEFAULT_APP_URL = "http://localhost:3000"
 const BRIDGE_ID = "relay-bridge"
@@ -276,7 +278,7 @@ function filenameFrom(disposition) {
   return match ? decodeURIComponent(match[1]) : null
 }
 
-async function fillBoundTab(bound) {
+async function fillBoundTab(bound, pageUrl) {
   const kit = await api(`sessions/${bound.sessionId}/kit`)
 
   let resume = null
@@ -290,25 +292,95 @@ async function fillBoundTab(bound) {
     }
   }
 
-  const target = { tabId: bound.tabId, allFrames: true }
-  await chrome.scripting.executeScript({ target, files: ["lib/fill.js"] })
-  const frames = await chrome.scripting.executeScript({
-    target,
-    func: (kitArg, resumeArg) => globalThis.RelayFill.fillDocument(document, kitArg, resumeArg),
-    args: [kit, resume],
+  // 1. Find the questions in every frame (forms are often in an iframe).
+  const all = { tabId: bound.tabId, allFrames: true }
+  await chrome.scripting.executeScript({ target: all, files: ["lib/fill.js"] })
+  const scans = await chrome.scripting.executeScript({
+    target: all,
+    func: () => globalThis.RelayFill.scan(document),
   })
+  const forms = scans.filter((frame) => frame.result && frame.result.form)
 
-  const summary = { forms: 0, filled: [], needsYou: [], resume: "not_found", resumeAvailable: Boolean(resume) }
-  const order = ["attached", "already_attached", "wrong_type", "failed", "unavailable", "no_match", "not_needed"]
-  for (const frame of frames) {
-    const r = frame.result
-    if (!r || !r.form) continue
-    summary.forms += 1
-    summary.filled.push(...r.filled)
-    summary.needsYou.push(...r.needsYou)
-    if (summary.resume === "not_found" || order.indexOf(r.resume) < order.indexOf(summary.resume)) summary.resume = r.resume
+  const summary = {
+    forms: forms.length,
+    filled: [],
+    check: [],
+    needsYou: [],
+    resume: "not_found",
+    resumeAvailable: Boolean(resume),
+    aiError: null,
+    applyEmail: null,
   }
-  summary.needsYou = [...new Set(summary.needsYou)]
+
+  if (!forms.length) {
+    // No form: the posting may ask for applications by email instead.
+    const [top] = await chrome.scripting.executeScript({
+      target: { tabId: bound.tabId, frameIds: [0] },
+      func: () => globalThis.RelayFill.findApplyEmail(document),
+    })
+    const found = top && top.result
+    if (found && found.emails.length) {
+      summary.applyEmail = found
+      await api(`sessions/${bound.sessionId}/apply-email`, {
+        method: "POST",
+        body: { emails: found.emails.slice(0, 5), subject: found.subject, page_host: hostOf(pageUrl || "") || null },
+      }).catch(() => undefined)
+    }
+    return summary
+  }
+
+  // 2. Answers known without AI, and the questions for the AI.
+  const plans = forms.map((frame) => ({ frame, ...globalThis.RelayFill.localPlan(frame.result.fields, kit) }))
+  const ask = []
+  for (const plan of plans) {
+    for (const field of plan.ask) {
+      if (ask.length < 80) ask.push(globalThis.RelayFill.forAI(field, `f${plan.frame.frameId}_`))
+    }
+  }
+
+  const aiAnswers = {}
+  if (ask.length) {
+    try {
+      const reply = await api(`sessions/${bound.sessionId}/answers`, { method: "POST", body: { fields: ask } })
+      for (const answer of reply.answers || []) aiAnswers[answer.id] = answer
+      summary.aiError = reply.error || null
+    } catch (error) {
+      if (error.code === "ended" || error.code === "not_paired") throw error
+      summary.aiError = error.message || "The AI couldn't answer the questions."
+    }
+  }
+
+  // 3. Fill each frame.
+  const order = ["attached", "already_attached", "wrong_type", "failed", "unavailable", "no_match", "not_needed"]
+  for (const plan of plans) {
+    const prefix = `f${plan.frame.frameId}_`
+    const answers = { ...plan.answers }
+    for (const field of plan.ask) {
+      const answer = aiAnswers[prefix + field.id]
+      if (answer) answers[field.id] = answer
+    }
+    let result = null
+    try {
+      const [frame] = await chrome.scripting.executeScript({
+        target: { tabId: bound.tabId, frameIds: [plan.frame.frameId] },
+        func: (fields, answersArg, resumeArg) => globalThis.RelayFill.apply(document, fields, answersArg, resumeArg),
+        args: [plan.frame.result.fields, answers, resume],
+      })
+      result = frame && frame.result
+    } catch {
+      result = null
+    }
+    if (!result) continue
+    summary.filled.push(...result.filled)
+    summary.check.push(...result.check)
+    summary.needsYou.push(...result.needsYou)
+    if (summary.resume === "not_found" || order.indexOf(result.resume) < order.indexOf(summary.resume)) {
+      summary.resume = result.resume
+    }
+  }
+
+  const seen = new Set()
+  summary.needsYou = summary.needsYou.filter((item) => !seen.has(item.label) && seen.add(item.label))
   return summary
 }
 
@@ -351,7 +423,7 @@ async function handle(message, sender) {
     if (!bound) return { unbound: true }
     if (type === "panel-state") return { jobTitle: bound.jobTitle, company: bound.company, expiresAt: bound.expiresAt }
     try {
-      if (type === "panel-fill") return { summary: await fillBoundTab(bound) }
+      if (type === "panel-fill") return { summary: await fillBoundTab(bound, sender.url) }
       if (type === "panel-submitted") {
         const result = await api(`sessions/${bound.sessionId}/submitted`, {
           method: "POST",

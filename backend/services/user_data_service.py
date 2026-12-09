@@ -8,6 +8,7 @@ from sqlalchemy import delete, select
 from database.connection import SessionLocal
 from database.models import (
     AgentRun,
+    AnswerProfile,
     Application,
     ApplySession,
     Approval,
@@ -15,6 +16,7 @@ from database.models import (
     ExtensionToken,
     AuditEvent,
     JobMatch,
+    MailSettings,
     Preference,
     RefreshToken,
     Resume,
@@ -87,6 +89,9 @@ def _delete_content(db, user_id: int) -> tuple[dict, list[str]]:
         "preferences": db.execute(
             delete(Preference).where(Preference.user_id == user_id)
         ).rowcount,
+        "standard_answers": db.execute(
+            delete(AnswerProfile).where(AnswerProfile.user_id == user_id)
+        ).rowcount,
     }
 
     return counts, files
@@ -128,6 +133,7 @@ def delete_user_account(user_id: int) -> dict:
         ).rowcount
         db.execute(delete(RefreshToken).where(RefreshToken.user_id == user_id))
         db.execute(delete(ExtensionToken).where(ExtensionToken.user_id == user_id))
+        db.execute(delete(MailSettings).where(MailSettings.user_id == user_id))
         db.execute(delete(ExtensionPairingCode).where(ExtensionPairingCode.user_id == user_id))
         counts["account"] = db.execute(
             delete(User).where(User.id == user_id)

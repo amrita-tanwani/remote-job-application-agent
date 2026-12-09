@@ -136,6 +136,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         ("POST", "/api/v1/resumes", 10, 60),
         ("POST", "/api/v1/extension/client/pair", 10, 60),
         ("POST", "/api/v1/extension/pairing-codes", 10, 60),
+        ("POST", "/api/v1/extension/client/sessions/", 30, 60),
+        ("POST", "/api/v1/mail/settings/test", 5, 60),
     ]
     DEFAULT = (240, 60)
 

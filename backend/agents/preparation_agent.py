@@ -2,6 +2,7 @@
 Preparation agent (PREP-1/2): get_job_details -> get_profile -> draft_answers.
 """
 
+from services.answer_profile_service import get_standard_answers
 from tools.preparation_tools import draft_answers, get_job_details, get_profile
 
 
@@ -32,6 +33,9 @@ def preparation_agent(state: dict) -> dict:
         profile=profile,
         questions=selected_job.get("screening_questions", []),
         preferences=state.get("job_preferences"),
+        standard_answers=(
+            get_standard_answers(state["user_id"]) if state.get("user_id") else None
+        ),
     )
 
     return {

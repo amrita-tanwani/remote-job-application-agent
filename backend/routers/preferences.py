@@ -2,7 +2,8 @@
 from fastapi import APIRouter, Depends, HTTPException
 
 from core.dependencies import get_current_user
-from schemas.preferences import PreferenceData
+from schemas.preferences import PreferenceData, StandardAnswersUpdate
+from services.answer_profile_service import get_standard_answers, update_standard_answers
 
 from services.preferences_repository import (
     get_user_preferences,
@@ -46,3 +47,19 @@ def update_preferences(
         "message": "Preferences saved successfully.",
         "preferences": preferences_to_dict(preferences),
     }
+
+
+@router.get("/answers")
+def get_answers(current_user=Depends(get_current_user)):
+    """Saved answers to questions most employers ask."""
+
+    return {"answers": get_standard_answers(current_user["id"])}
+
+
+@router.patch("/answers")
+def patch_answers(
+    data: StandardAnswersUpdate,
+    current_user=Depends(get_current_user),
+):
+    changes = data.model_dump(exclude_unset=True)
+    return {"answers": update_standard_answers(current_user["id"], changes)}

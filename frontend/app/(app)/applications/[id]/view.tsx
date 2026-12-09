@@ -7,6 +7,7 @@ import { ArrowLeft, ArrowUpRight, Check, Loader2 } from "lucide-react"
 import { toast } from "sonner"
 
 import { CopyButton } from "@/components/app/copy-button"
+import { EmailApplyPanel } from "@/components/app/email-apply"
 import { ExtensionApplyPanel } from "@/components/app/extension-apply"
 import { ErrorState, Panel, StatusTag, Tag } from "@/components/app/ui-bits"
 import {
@@ -76,6 +77,7 @@ export default function ApplicationDetailView() {
 
       <div className="grid items-start gap-6 lg:grid-cols-[1fr_330px]">
         <div className="space-y-6">
+          <EmailApplyPanel applicationId={a.id} canSend={a.status === "prepared"} />
           <Panel title="Cover note" action={cover ? <CopyButton text={cover} /> : null}>
             <p className="text-[14.5px] leading-[1.7] whitespace-pre-line">{cover || "—"}</p>
           </Panel>

@@ -20,3 +20,14 @@ class PreferenceData(BaseModel):
     excluded_companies: list[str] = Field(default_factory=list)
 
     daily_cap: int = Field(default=5, ge=1, le=50)
+
+
+class StandardAnswersUpdate(BaseModel):
+    """Saved answers to common questions. Empty string removes one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    location_timezone: str | None = Field(default=None, max_length=500)
+    salary: str | None = Field(default=None, max_length=500)
+    notice_period: str | None = Field(default=None, max_length=500)
+    referral_source: str | None = Field(default=None, max_length=500)

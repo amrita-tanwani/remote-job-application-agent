@@ -47,6 +47,11 @@
     .status.error { background: #fef2f2; color: #991b1b; }
     .status.ok { background: #f0fdf4; color: #166534; }
     .status ul { margin: 6px 0 0; padding-left: 18px; }
+    .status .section { margin-top: 8px; font-weight: 600; }
+    .status .section.check { color: #b45309; }
+    .status .section.needs { color: #b91c1c; }
+    .status li .why { color: #71717a; font-weight: 400; }
+    .legend { margin-top: 8px; font-size: 11px; color: #71717a; }
     .row { display: flex; gap: 8px; margin-top: 10px; }
     button.act {
       flex: 1; font: 600 13px system-ui, sans-serif; border-radius: 7px; padding: 8px 10px;
@@ -109,10 +114,29 @@
     status,
   )
 
-  function setStatus(kind, title, items) {
+  // items: strings, or { label, note } shown as "label - note".
+  function listOf(items) {
+    return el(
+      "ul",
+      {},
+      items.map((item) =>
+        typeof item === "string"
+          ? el("li", { text: item })
+          : el("li", {}, [document.createTextNode(item.label), el("span", { class: "why", text: item.note ? ` - ${item.note}` : "" })]),
+      ),
+    )
+  }
+
+  function setStatus(kind, title, items, sections) {
     status.className = `status${kind ? ` ${kind}` : ""}`
     status.replaceChildren(el("div", { text: title }))
-    if (items && items.length) status.appendChild(el("ul", {}, items.map((t) => el("li", { text: t }))))
+    if (items && items.length) status.appendChild(listOf(items))
+    for (const section of sections || []) {
+      if (!section.items.length) continue
+      status.appendChild(el("div", { class: `section ${section.cls}`, text: section.heading }))
+      status.appendChild(listOf(section.items.slice(0, 12)))
+      if (section.items.length > 12) status.appendChild(el("div", { class: "legend", text: `…and ${section.items.length - 12} more` }))
+    }
     status.style.display = ""
   }
 
@@ -157,6 +181,12 @@
 
     const s = response.summary
     if (!s.forms) {
+      if (s.applyEmail && s.applyEmail.emails.length) {
+        return setStatus(
+          "",
+          `This job takes applications by email (${s.applyEmail.emails[0].email}). Open the application in Relay and use "Apply by email" to send it from your mailbox.`,
+        )
+      }
       return setStatus(
         "",
         "No application form found on this page yet. If there's an Apply button, press it, then Fill again.",
@@ -164,9 +194,14 @@
     }
     const lines = [`Filled ${s.filled.length} field${s.filled.length === 1 ? "" : "s"}.`]
     if (RESUME_TEXT[s.resume]) lines.push(RESUME_TEXT[s.resume])
+    if (s.aiError) lines.push(s.aiError)
     const title = lines.join(" ")
-    if (s.needsYou.length) {
-      setStatus("", `${title} These still need you:`, s.needsYou.slice(0, 12))
+    const sections = [
+      { heading: "Check these (orange outline):", cls: "check", items: s.check || [] },
+      { heading: "Needs you (red outline):", cls: "needs", items: s.needsYou || [] },
+    ]
+    if ((s.check || []).length || s.needsYou.length) {
+      setStatus("", title, null, sections)
     } else {
       setStatus("ok", `${title} Check everything, then press the site's Submit button.`)
     }

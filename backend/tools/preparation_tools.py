@@ -119,8 +119,8 @@ def _questions_from(job: dict, extra_questions) -> list[str]:
 SYSTEM_PROMPT = """You prepare a job application for a candidate.
 
 Strict grounding rules:
-- Use ONLY facts from the candidate profile JSON and the candidate's stated
-  preferences. Never invent employers, dates, degrees, skills, years,
+- Use ONLY facts from the candidate profile JSON, the candidate's stated
+  preferences and the candidate's own saved answers. Never invent employers, dates, degrees, skills, years,
   numbers, salary, availability or locations.
 - If a question cannot be answered from those facts, return an empty answer
   and needs_user=true. Do not guess or write placeholders like [X].
@@ -163,8 +163,12 @@ def _fallback_cover_note(profile: dict, job: dict) -> str:
     return "\n".join(lines)
 
 
-def draft_answers(job_details, profile, questions=None, preferences=None):
-    """Return an ApplicationDraft grounded in the profile."""
+def draft_answers(job_details, profile, questions=None, preferences=None, standard_answers=None):
+    """Return an ApplicationDraft grounded in the profile.
+
+    Common questions the user has saved an answer for (time zone, salary,
+    notice period) get that answer and aren't asked again.
+    """
 
     if not isinstance(job_details, dict) or not job_details.get("title"):
         return ApplicationDraft(
@@ -180,6 +184,21 @@ def draft_answers(job_details, profile, questions=None, preferences=None):
 
     question_list = _questions_from(job_details, questions)
 
+    from services.answer_profile_service import QUESTION_KEYS, STANDARD_ANSWERS
+
+    saved = {
+        key: clean_text(value, 500)
+        for key, value in (standard_answers or {}).items()
+        if key in STANDARD_ANSWERS and clean_text(value, 500)
+    }
+    preset = {
+        question: saved[QUESTION_KEYS[question]]
+        for question in question_list
+        if QUESTION_KEYS.get(question) in saved
+    }
+    llm_questions = [q for q in question_list if q not in preset]
+    saved_view = {STANDARD_ANSWERS[key]: value for key, value in saved.items()}
+
     preferences_view = {
         key: value
         for key, value in (preferences or {}).items()
@@ -194,10 +213,11 @@ def draft_answers(job_details, profile, questions=None, preferences=None):
     user_prompt = (
         f"Candidate profile (JSON):\n{json.dumps(profile_view, default=str)}\n\n"
         f"Candidate preferences (JSON):\n{json.dumps(preferences_view)}\n\n"
+        f"Candidate's own saved answers (facts, JSON):\n{json.dumps(saved_view)}\n\n"
         f"<job>\nTitle: {job_details.get('title')}\n"
         f"Company: {job_details.get('company')}\n"
         f"Description: {clean_text(job_details.get('description'), 6000)}\n</job>\n\n"
-        "Questions:\n" + "\n".join(f"- {q}" for q in question_list)
+        "Questions:\n" + "\n".join(f"- {q}" for q in llm_questions)
     )
 
     try:
@@ -218,6 +238,10 @@ def draft_answers(job_details, profile, questions=None, preferences=None):
     needs_user = []
 
     for question in question_list:
+        if question in preset:
+            answers[question] = preset[question]
+            continue
+
         item = llm_answers.get(question)
         answer = clean_text(item.answer, 2000) if item else ""
 

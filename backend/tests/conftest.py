@@ -38,6 +38,7 @@ from database.models import Job, JobMatch, Preference, Resume, User  # noqa: E40
 from schemas.application import DraftAnswer, LLMApplicationDraft  # noqa: E402
 from schemas.resume import ResumeData  # noqa: E402
 from services import llm as llm_service  # noqa: E402
+from services.form_answer_service import LLMFieldAnswer, LLMFormAnswers  # noqa: E402
 from services.security import hash_password  # noqa: E402
 from tools.scoring import LLMMatchAssessment  # noqa: E402
 
@@ -96,6 +97,30 @@ def fake_invoke_structured(schema, system_prompt, user_prompt):
             cover_note="Dear Hiring Team, I build Python APIs with FastAPI. Test Candidate",
             answers=answers,
         )
+
+    if schema is LLMFormAnswers:
+        import json
+        import re
+
+        fields = json.loads(re.search(r"<form_fields>\n(.*)\n</form_fields>", user_prompt, re.S).group(1))
+        answers = []
+        for field in fields:
+            label = field["label"].lower()
+            if "years" in label and field.get("options"):
+                answers.append(LLMFieldAnswer(id=field["id"], choices=["1-3 years"], confidence="high"))
+            elif "kubernetes" in label:
+                # Not an option text: must come back as unknown.
+                answers.append(LLMFieldAnswer(id=field["id"], choices=["Maybe"], confidence="high"))
+            elif "why" in label:
+                answers.append(LLMFieldAnswer(
+                    id=field["id"], value="I build Python APIs and like your product.",
+                    confidence="medium", note="Check the wording.",
+                ))
+            elif "portfolio" in label:
+                answers.append(LLMFieldAnswer(id=field["id"], value="mysite.dev", confidence="high"))
+            else:
+                answers.append(LLMFieldAnswer(id=field["id"], confidence="low", note="Not in the facts."))
+        return LLMFormAnswers(answers=answers)
 
     raise AssertionError(f"Unexpected schema {schema}")
 

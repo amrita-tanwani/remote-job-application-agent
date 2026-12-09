@@ -38,6 +38,14 @@ class Settings(BaseSettings):
     EXTENSION_PAIRING_CODE_MINUTES: int = Field(default=10, gt=0)
     APPLY_SESSION_MINUTES: int = Field(default=30, gt=0)
 
+    # Encrypts stored secrets (mail passwords). A Fernet key; when unset a
+    # key is derived from JWT_SECRET_KEY (changing that then means users
+    # re-enter their mail password).
+    SECRETS_ENCRYPTION_KEY: str | None = None
+    SMTP_TIMEOUT_SECONDS: float = Field(default=20, gt=0)
+    # Allow SMTP servers on private/loopback addresses (local testing only).
+    SMTP_ALLOW_PRIVATE_HOSTS: bool = False
+
     # Per-account lockout after repeated wrong passwords (any IP).
     LOGIN_MAX_FAILURES: int = Field(default=5, gt=0)
     LOGIN_FAILURE_WINDOW_MINUTES: int = Field(default=15, gt=0)

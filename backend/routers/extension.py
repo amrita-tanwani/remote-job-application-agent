@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from core.dependencies import get_current_user
 from services import extension_service as ext
 from services.application_repository import ApplicationStateError
+from services.form_answer_service import FormField
 
 
 router = APIRouter(prefix="/api/v1/extension", tags=["Browser extension"])
@@ -71,6 +72,21 @@ def get_extension_user(authorization: Annotated[str | None, Header()] = None) ->
 class PairRequest(BaseModel):
     code: str = Field(min_length=8, max_length=20)
     label: str | None = Field(default=None, max_length=100)
+
+
+class AnswerFieldsRequest(BaseModel):
+    fields: list[FormField] = Field(min_length=1, max_length=80)
+
+
+class FoundEmail(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    context: str | None = Field(default=None, max_length=1000)
+
+
+class ApplyEmailRequest(BaseModel):
+    emails: list[FoundEmail] = Field(min_length=1, max_length=5)
+    subject: str | None = Field(default=None, max_length=300)
+    page_host: str | None = Field(default=None, max_length=255)
 
 
 class SubmittedRequest(BaseModel):
@@ -140,6 +156,34 @@ def resume(session_id: str, user=Depends(get_extension_user)):
         filename=filename,
         headers={"Cache-Control": "no-store"},
     )
+
+
+@client_router.post("/sessions/{session_id}/answers")
+def answers(session_id: str, data: AnswerFieldsRequest, user=Depends(get_extension_user)):
+    """Answers for the form questions on the page, each sure/check/unknown."""
+
+    try:
+        return ext.answer_form(user, session_id, data.fields)
+    except (LookupError, ext.ApplySessionError) as error:
+        _raise_session_error(error)
+
+
+@client_router.post("/sessions/{session_id}/apply-email")
+def apply_email(session_id: str, data: ApplyEmailRequest, user=Depends(get_extension_user)):
+    """The posting page has no form but says where to email the application."""
+
+    from services.email_apply_service import record_page_emails
+
+    try:
+        return record_page_emails(
+            user,
+            session_id,
+            [e.model_dump() for e in data.emails],
+            data.subject,
+            data.page_host,
+        )
+    except (LookupError, ext.ApplySessionError) as error:
+        _raise_session_error(error)
 
 
 @client_router.post("/sessions/{session_id}/submitted")

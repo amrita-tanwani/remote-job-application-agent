@@ -195,6 +195,8 @@ class Application(Base):
         String(500), nullable=True
     )
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Apply by email: addresses found on the posting page, and what was sent.
+    apply_email_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("user_id", "job_id"),
@@ -304,3 +306,40 @@ class ApplySession(Base):
     # Set when the user submits, the session expires, or another is armed.
     ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     end_reason: Mapped[str | None] = mapped_column(String(20), nullable=True)
+
+
+# 14. Saved answers to questions every employer asks
+class AnswerProfile(Base):
+    """The user's standard answers (time zone, salary, notice period...).
+
+    Drafts use them so the same questions aren't asked for every job, and
+    the extension uses them for matching questions on application forms.
+    """
+
+    __tablename__ = "answer_profiles"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    answers_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+# 15. Outgoing mail for jobs that take applications by email
+class MailSettings(Base):
+    """SMTP account the user sends email applications from.
+
+    The password is encrypted (Fernet) and never returned by the API.
+    """
+
+    __tablename__ = "mail_settings"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(20), nullable=False)
+    smtp_host: Mapped[str] = mapped_column(String(255), nullable=False)
+    smtp_port: Mapped[int] = mapped_column(Integer, nullable=False)
+    security: Mapped[str] = mapped_column(String(10), nullable=False)
+    username: Mapped[str] = mapped_column(String(255), nullable=False)
+    from_email: Mapped[str] = mapped_column(String(255), nullable=False)
+    from_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    password_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

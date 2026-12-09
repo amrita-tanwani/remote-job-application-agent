@@ -6,6 +6,7 @@ import { useMemo, useRef, useState } from "react"
 import { ArrowLeft, ArrowUpRight, Check, Clock, Loader2, ShieldCheck } from "lucide-react"
 import { toast } from "sonner"
 
+import { StandardAnswerPicker } from "@/components/app/standard-answer-picker"
 import { ErrorState, Panel, Score, StatusTag, Tag } from "@/components/app/ui-bits"
 import {
   AlertDialog,
@@ -17,11 +18,13 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Button, buttonVariants } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
 import { formatDate, hostname, parseDate, timeAgo } from "@/lib/format"
-import { useApplications, useApproval, useDecide } from "@/lib/queries"
+import { useApplications, useApproval, useDecide, useResume, useSaveStandardAnswers, useStandardAnswers } from "@/lib/queries"
+import { KEY_FOR_QUESTION, STANDARD_LABELS, suggestedOption, type StandardAnswers } from "@/lib/standard-answers"
 import type { Approval } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -30,6 +33,11 @@ const words = (s: string) => (s.trim() ? s.trim().split(/\s+/).length : 0)
 function Editor({ approval }: { approval: Approval }) {
   const router = useRouter()
   const decide = useDecide()
+  const saved = useStandardAnswers()
+  const saveAnswers = useSaveStandardAnswers()
+  const resume = useResume()
+  const location = resume.data?.parsed_data?.location ?? null
+  const [remember, setRemember] = useState(true)
   const draft = approval.draft
   const questions = useMemo(
     () => Array.from(new Set([...Object.keys(draft.answers ?? {}), ...(draft.needs_user ?? [])])),
@@ -37,8 +45,15 @@ function Editor({ approval }: { approval: Approval }) {
   )
   const [cover, setCover] = useState(draft.cover_note ?? "")
   const [answers, setAnswers] = useState<Record<string, string>>(() =>
-    Object.fromEntries(questions.map((q) => [q, draft.answers?.[q] ?? ""])),
+    Object.fromEntries(
+      questions.map((q) => {
+        const key = KEY_FOR_QUESTION[q]
+        // Common questions start from this browser's time zone when unanswered.
+        return [q, draft.answers?.[q] || (key ? suggestedOption(key, null) ?? "" : "")]
+      }),
+    ),
   )
+  const standard = questions.filter((q) => KEY_FOR_QUESTION[q])
   const [confirmReject, setConfirmReject] = useState(false)
 
   const needs = new Set(draft.needs_user ?? [])
@@ -55,6 +70,22 @@ function Editor({ approval }: { approval: Approval }) {
   const keyFor = (sig: string) => {
     if (idempotency.current?.sig !== sig) idempotency.current = { sig, key: crypto.randomUUID() }
     return idempotency.current.key
+  }
+
+  const rememberAnswers = () => {
+    if (!remember || !standard.length) return
+    const changes: StandardAnswers = {}
+    for (const q of standard) {
+      const key = KEY_FOR_QUESTION[q]
+      const value = answers[q]?.trim()
+      if (value && value !== saved.data?.[key]) changes[key] = value
+    }
+    if (Object.keys(changes).length) {
+      saveAnswers.mutate(changes, {
+        onSuccess: () => toast.success("Saved. Future drafts will use these answers."),
+        onError: (e) => toast.error(`Couldn't save your answers: ${e.message}`),
+      })
+    }
   }
 
   const send = (decision: "approved" | "rejected") => {
@@ -77,6 +108,7 @@ function Editor({ approval }: { approval: Approval }) {
       {
         onSuccess: (res) => {
           setConfirmReject(false)
+          if (decision === "approved") rememberAnswers()
           if (decision === "rejected") {
             toast.success("Rejected. This job won't be suggested again.")
             router.push("/approvals")
@@ -138,17 +170,39 @@ function Editor({ approval }: { approval: Approval }) {
                         </Tag>
                       )}
                     </div>
-                    <Textarea
-                      id={`q${i}`}
-                      value={answers[q] ?? ""}
-                      onChange={(e) => setAnswers((a) => ({ ...a, [q]: e.target.value }))}
-                      rows={2}
-                      placeholder={needs.has(q) ? "The agent couldn't answer this from your resume." : undefined}
-                      className={cn("min-h-16", empty && "border-[#e3c587] bg-[#fffdf8]")}
-                    />
+                    {KEY_FOR_QUESTION[q] ? (
+                      <StandardAnswerPicker
+                        answerKey={KEY_FOR_QUESTION[q]}
+                        label={q}
+                        value={answers[q] ?? ""}
+                        location={location}
+                        invalid={empty}
+                        onChange={(value) => setAnswers((a) => ({ ...a, [q]: value }))}
+                      />
+                    ) : (
+                      <Textarea
+                        id={`q${i}`}
+                        value={answers[q] ?? ""}
+                        onChange={(e) => setAnswers((a) => ({ ...a, [q]: e.target.value }))}
+                        rows={2}
+                        placeholder={needs.has(q) ? "The agent couldn't answer this from your resume." : undefined}
+                        className={cn("min-h-16", empty && "border-[#e3c587] bg-[#fffdf8]")}
+                      />
+                    )}
                   </div>
                 )
               })}
+              {standard.length > 0 && (
+                <label className="flex items-start gap-2.5 border-t border-border pt-4 text-[13px] leading-snug">
+                  <Checkbox checked={remember} onCheckedChange={(v) => setRemember(Boolean(v))} className="mt-0.5" />
+                  <span>
+                    Remember my answers to {standard.map((q) => STANDARD_LABELS[KEY_FOR_QUESTION[q]].toLowerCase()).join(", ")}{" "}
+                    <span className="text-muted-foreground">
+                      for future applications. You can change them any time in Preferences.
+                    </span>
+                  </span>
+                </label>
+              )}
             </div>
           )}
         </Panel>

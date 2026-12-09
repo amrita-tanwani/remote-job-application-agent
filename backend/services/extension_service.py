@@ -404,19 +404,36 @@ def _split_name(name: str | None) -> tuple[str | None, str | None]:
     return " ".join(parts[:-1]), parts[-1]
 
 
+def _has_file(resume) -> bool:
+    return bool(
+        resume and resume.file_path and resume.file_path != "deleted"
+        and Path(resume.file_path).exists()
+    )
+
+
 def _resume_for(db, application: Application):
+    """The resume to send: the user's current active resume.
+
+    The resume the job was matched with is only a fallback, so replacing
+    the active resume in Relay changes what the extension uploads.
+    """
+
+    active = db.scalars(
+        select(Resume)
+        .where(Resume.user_id == application.user_id, Resume.is_active.is_(True))
+        .order_by(Resume.id.desc())
+    ).first()
+
+    if _has_file(active):
+        return active
+
     match = db.get(JobMatch, application.match_id)
-    resume = db.get(Resume, match.resume_id) if match else None
+    matched = db.get(Resume, match.resume_id) if match else None
 
-    if resume is None or not resume.file_path or resume.file_path == "deleted" \
-            or not Path(resume.file_path).exists():
-        resume = db.scalars(
-            select(Resume)
-            .where(Resume.user_id == application.user_id, Resume.is_active.is_(True))
-            .order_by(Resume.id.desc())
-        ).first()
+    if _has_file(matched):
+        return matched
 
-    return resume
+    return active or matched
 
 
 def build_kit(user: dict, public_id: str) -> dict:
@@ -440,10 +457,7 @@ def build_kit(user: dict, public_id: str) -> dict:
                 if isinstance(a, str) and a.strip()
             ]
 
-        has_file = bool(
-            resume and resume.file_path and resume.file_path != "deleted"
-            and Path(resume.file_path).exists()
-        )
+        has_file = _has_file(resume)
 
         return {
             "session_id": session.public_id,
@@ -482,7 +496,7 @@ def resume_file(user: dict, public_id: str) -> tuple[Path, str]:
         _, application = _session_application(db, user["id"], public_id)
         resume = _resume_for(db, application)
 
-        if resume is None or not resume.file_path or not Path(resume.file_path).exists():
+        if not _has_file(resume):
             raise LookupError("The resume file is no longer available. Upload it again.")
 
         path = Path(resume.file_path)
@@ -530,3 +544,35 @@ def mark_submitted_from_extension(user: dict, public_id: str, page_host: str | N
         )
 
     return result
+
+
+def answer_form(user: dict, public_id: str, fields: list) -> dict:
+    """AI answers for the questions found on the employer's form."""
+
+    from services.answer_profile_service import get_standard_answers
+    from services.form_answer_service import answer_fields
+
+    with SessionLocal() as db:
+        _, application = _session_application(db, user["id"], public_id)
+        job = db.get(Job, application.job_id)
+        resume = _resume_for(db, application)
+        profile = dict((resume.parsed_json if resume else None) or {})
+        payload = dict(application.payload_json or {})
+        job_view = {
+            "title": job.title if job else "",
+            "company": job.company if job else "",
+            "description": job.description if job else "",
+        }
+
+    answers = payload.get("answers") or {}
+    if not isinstance(answers, dict):
+        answers = {}
+
+    return answer_fields(
+        fields,
+        profile=profile,
+        job=job_view,
+        cover_note=str(payload.get("cover_note") or ""),
+        approved_answers={str(q): str(a) for q, a in answers.items() if a},
+        standard_answers=get_standard_answers(user["id"]),
+    )
