@@ -26,6 +26,7 @@ const columns = [
     links: [
       { href: "/activity", label: "Audit log" },
       { href: "/settings", label: "Export & delete" },
+      { href: "/privacy", label: "Privacy policy" },
     ],
   },
 ]

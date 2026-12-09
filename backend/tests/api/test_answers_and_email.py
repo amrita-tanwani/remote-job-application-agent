@@ -443,3 +443,71 @@ def test_answers_can_be_saved_just_after_submitting(client, seeded, tmp_path):
     )
     assert gone.status_code == 410
     client.delete("/api/v1/preferences/learned", headers=headers)
+
+
+def test_personal_answers_are_opt_in_encrypted_and_never_sent_to_the_ai(client, seeded, tmp_path, monkeypatch):
+    import services.llm as llm
+    from database.models import LearnedAnswer
+
+    headers, ext, _, session_id = _armed(client, seeded, tmp_path)
+    items = [
+        {"label": "Gender", "type": "select", "choices": ["Female"]},
+        {"label": "Please indicate your nationality", "type": "combobox", "value": "Pakistani"},
+        {"label": "Passport number", "type": "text", "value": "AB1234567"},
+        {"label": "Have you ever been convicted of a felony?", "type": "select", "choices": ["No"]},
+    ]
+    learn = lambda: client.post(  # noqa: E731
+        f"/api/v1/extension/client/sessions/{session_id}/learn", json={"items": items}, headers=ext
+    )
+
+    # Off by default: nothing personal is kept.
+    assert client.get("/api/v1/preferences/learned", headers=headers).json()["personal_enabled"] is False
+    assert learn().json()["saved"] == 0
+
+    on = client.put("/api/v1/preferences/learned/settings", json={"personal": True}, headers=headers)
+    assert on.json()["personal_enabled"] is True
+    assert client.get(f"/api/v1/extension/client/sessions/{session_id}/kit", headers=ext).json()["personal_answers"] is True
+    assert learn().json()["saved"] == 2  # never: passport, criminal record
+
+    listed = client.get("/api/v1/preferences/learned", headers=headers).json()["items"]
+    assert {(i["question"], i["answer"], i["personal"]) for i in listed} == {
+        ("Gender", "Female", True),
+        ("Please indicate your nationality", "Pakistani", True),
+    }
+    with SessionLocal() as db:
+        stored = [r.answer_json for r in db.query(LearnedAnswer).all()]
+    assert all(set(s) == {"enc"} and "Female" not in str(s) and "Pakistani" not in str(s) for s in stored)
+
+    # Reused for the same questions; the AI never sees them.
+    seen = []
+    real = llm.invoke_structured
+
+    def spy(*args, **kwargs):
+        seen.append(str(args) + str(kwargs))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(llm, "invoke_structured", spy)
+    fields = [
+        {"id": "f0_g", "label": "Gender", "type": "select", "options": ["Male", "Female", "Decline to self-identify"]},
+        {"id": "f0_n", "label": "Please indicate your nationality *", "type": "combobox", "options": [], "searchable": True},
+        {"id": "f0_r", "label": "Race", "type": "select", "options": ["Asian", "White"]},
+        {"id": "f0_y", "label": "How many years of Python experience do you have?", "type": "text"},
+    ]
+    reply = client.post(
+        f"/api/v1/extension/client/sessions/{session_id}/answers", json={"fields": fields}, headers=ext
+    ).json()
+    by_id = {a["id"]: a for a in reply["answers"]}
+    assert by_id["f0_g"]["status"] == "sure" and by_id["f0_g"]["choices"] == ["Female"]
+    assert by_id["f0_n"]["status"] == "sure" and by_id["f0_n"]["value"] == "Pakistani"
+    assert by_id["f0_r"]["status"] == "unknown"  # not answered before: left to the user
+    assert seen and "years of Python" in seen[0], "the other question did go to the AI"
+    assert all("Female" not in m and "Pakistani" not in m and "Gender" not in m for m in seen), seen
+
+    # Switching it off deletes them.
+    off = client.put("/api/v1/preferences/learned/settings", json={"personal": False}, headers=headers)
+    assert off.json() == {"learning_enabled": True, "personal_enabled": False, "deleted": 2}
+    assert client.get("/api/v1/preferences/learned", headers=headers).json()["items"] == []
+    reply = client.post(
+        f"/api/v1/extension/client/sessions/{session_id}/answers", json={"fields": fields[:1]}, headers=ext
+    ).json()
+    assert reply["answers"][0]["status"] == "unknown"

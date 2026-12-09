@@ -282,6 +282,8 @@ function filenameFrom(disposition) {
 async function fillBoundTab(bound, pageUrl) {
   await flushLearnQueue().catch(() => undefined)
   const kit = await api(`sessions/${bound.sessionId}/kit`)
+  // Whether the user lets Relay keep answers to personal questions.
+  await chrome.storage.session.set({ personalAnswers: Boolean(kit.personal_answers) })
 
   let resume = null
   if (kit.resume && kit.resume.available) {
@@ -370,15 +372,17 @@ async function fillBoundTab(bound, pageUrl) {
     try {
       const [frame] = await chrome.scripting.executeScript({
         target: { tabId: bound.tabId, frameIds: [plan.frame.frameId] },
-        func: async (fields, answersArg, resumeArg) => {
+        func: async (fields, answersArg, resumeArg, personal) => {
           const done = await globalThis.RelayFill.apply(document, fields, answersArg, resumeArg)
           // Learn the answers the user types here, when they press Submit.
-          globalThis.RelayFill.watchSubmit(document, (items) =>
-            chrome.runtime.sendMessage({ type: "frame-learn", items }).catch(() => undefined),
+          globalThis.RelayFill.watchSubmit(
+            document,
+            (items) => chrome.runtime.sendMessage({ type: "frame-learn", items }).catch(() => undefined),
+            { personal },
           )
           return done
         },
-        args: [plan.frame.result.fields, answers, resume],
+        args: [plan.frame.result.fields, answers, resume, Boolean(kit.personal_answers)],
       })
       result = frame && frame.result
     } catch {
@@ -448,7 +452,11 @@ async function flushLearnQueue() {
  */
 async function learnFromTab(bound, items, pageUrl) {
   if (!Array.isArray(items) || !items.length) return { saved: 0 }
-  const clean = items.slice(0, 80).filter((item) => item && typeof item.label === "string" && item.label.trim())
+  const { personalAnswers = false } = await chrome.storage.session.get("personalAnswers")
+  const clean = items
+    .slice(0, 80)
+    .filter((item) => item && typeof item.label === "string" && item.label.trim())
+    .filter((item) => personalAnswers || !item.personal)
   if (!clean.length) return { saved: 0 }
   const entry = { sessionId: bound.sessionId, items: clean, host: hostOf(pageUrl || "") || null, at: Date.now() }
   try {
@@ -472,13 +480,14 @@ async function captureFromTab(bound, pageUrl) {
   await chrome.scripting.executeScript({ target: all, files: ["lib/fill.js"] })
   const frames = await chrome.scripting.executeScript({
     target: all,
-    func: () => {
+    func: (personal) => {
       try {
-        return globalThis.RelayFill.captureAnswers(document)
+        return globalThis.RelayFill.captureAnswers(document, { personal })
       } catch {
         return []
       }
     },
+    args: [Boolean((await chrome.storage.session.get("personalAnswers")).personalAnswers)],
   })
   const items = []
   const seen = new Set()

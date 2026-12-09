@@ -412,3 +412,43 @@ test("on submit, only answers the user typed or changed are captured", async () 
   d.getElementById("go").click()
   assert.equal(sent, null)
 })
+
+test("personal answers: only when the user allows it, never ID numbers or consent", async () => {
+  const html = `
+    <form>
+      <label for="g">Gender</label><select id="g"><option value="">Select</option><option>Female</option><option>Male</option></select>
+      <label for="vet">Veteran Status</label><select id="vet"><option value="">Select</option><option>I am not a protected veteran</option></select>
+      <label for="pp">Passport number</label><input id="pp">
+      <label for="cr">Have you ever been convicted of a felony?</label><select id="cr"><option value="">Select</option><option>No</option></select>
+      <label><input type="checkbox" id="ok"> I agree to the privacy policy</label>
+    </form>`
+
+  // Off (the default): nothing personal goes to the server or is captured.
+  let window = load(html)
+  let d = window.document
+  let plan = window.RelayFill.localPlan(window.RelayFill.scan(d).fields, KIT)
+  assert.equal(plan.ask.length, 0)
+  d.getElementById("g").value = "Female"
+  assert.deepEqual(plain(window.RelayFill.captureAnswers(d)), [])
+
+  // On: personal questions go to the server (for the user's saved answer),
+  // ID numbers and legal history still don't.
+  window = load(html)
+  d = window.document
+  const { fields } = window.RelayFill.scan(d)
+  plan = window.RelayFill.localPlan(fields, { ...KIT, personal_answers: true })
+  assert.deepEqual(plain(plan.ask.map((f) => f.label).sort()), ["Gender", "Veteran Status"])
+  const gender = byLabel(plan.ask, "Gender")
+  plan.answers[gender.id] = { status: "sure", choices: ["Female"], note: "Your answer from an earlier application." }
+  await window.RelayFill.apply(d, fields, plan.answers, null)
+  assert.equal(d.getElementById("g").value, "Female")
+
+  d.getElementById("vet").value = "I am not a protected veteran"
+  d.getElementById("pp").value = "AB1234567"
+  d.getElementById("cr").value = "No"
+  d.getElementById("ok").checked = true
+  // Gender was filled by Relay and left as is: only the veteran answer is new.
+  assert.deepEqual(plain(window.RelayFill.captureAnswers(d, { personal: true })), [
+    { label: "Veteran Status", type: "select", choices: ["I am not a protected veteran"], personal: true },
+  ])
+})

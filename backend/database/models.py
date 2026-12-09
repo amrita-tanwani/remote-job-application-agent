@@ -360,6 +360,9 @@ class LearnedAnswer(Base):
     field_type: Mapped[str] = mapped_column(String(20), nullable=False)
     answer_json: Mapped[dict] = mapped_column(JSON, nullable=False)
     source_host: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Personal questions (gender, ethnicity...): saved only if the user opted
+    # in, the answer encrypted, never sent to the AI.
+    personal: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     use_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)

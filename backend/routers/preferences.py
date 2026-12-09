@@ -9,7 +9,9 @@ from services.learned_answer_service import (
     delete_learned,
     learning_enabled,
     list_learned,
+    personal_enabled,
     set_learning_enabled,
+    set_personal_enabled,
     update_learned,
 )
 
@@ -78,7 +80,9 @@ class LearnedAnswerUpdate(BaseModel):
 
 
 class LearningSetting(BaseModel):
-    enabled: bool
+    enabled: bool | None = None
+    # Also keep answers to personal questions (encrypted, never sent to the AI).
+    personal: bool | None = None
 
 
 @router.get("/learned")
@@ -87,13 +91,24 @@ def get_learned(current_user=Depends(get_current_user)):
 
     return {
         "learning_enabled": learning_enabled(current_user["id"]),
+        "personal_enabled": personal_enabled(current_user["id"]),
         "items": list_learned(current_user["id"]),
     }
 
 
 @router.put("/learned/settings")
 def put_learning_setting(data: LearningSetting, current_user=Depends(get_current_user)):
-    return {"learning_enabled": set_learning_enabled(current_user["id"], data.enabled)}
+    user_id = current_user["id"]
+    deleted = 0
+    if data.enabled is not None:
+        set_learning_enabled(user_id, data.enabled)
+    if data.personal is not None:
+        deleted = set_personal_enabled(user_id, data.personal)
+    return {
+        "learning_enabled": learning_enabled(user_id),
+        "personal_enabled": personal_enabled(user_id),
+        "deleted": deleted,
+    }
 
 
 @router.patch("/learned/{learned_id}")

@@ -24,6 +24,10 @@
 
   const SENSITIVE =
     /\b(gender|sex|race|racial|ethnic\w*|hispanic|latin[oax]|veteran|disabilit\w*|pronouns?|sexual|orientation|transgender|date of birth|birth ?date|dob|age|social security|ssn|national (id|insurance)|nationalit\w*|citizenship|passport|religio\w*|marital|criminal|convict\w*|arrest\w*|felony|background check|drug test)\b/i
+  // ID numbers and legal history: never saved or filled, even with
+  // personal answers switched on.
+  const NEVER_SAVE =
+    /\b(social security|ssn|national (id|insurance)|passport|criminal|convict\w*|arrest\w*|felony|background check|drug test)\b/i
   const CONSENT =
     /\b(consent|i agree|agree to|privacy policy|terms (and|&) conditions|terms of (use|service)|acknowledge|certify|attest|gdpr|data processing|text messages?|sms|whatsapp|marketing)\b/i
 
@@ -315,6 +319,9 @@
       els.forEach((el) => seen.add(el))
       const text = `${field.label} ${field.description}`
       field.blocked = SENSITIVE.test(field.label) ? "sensitive" : CONSENT.test(text) || field.options.slice(0, 4).some((o) => CONSENT.test(o)) ? "consent" : null
+      // Gender, ethnicity, nationality...: the user's own saved answer may be
+      // reused if they allowed it (never an AI answer).
+      field.personal = field.blocked === "sensitive" && !NEVER_SAVE.test(field.label)
       fields.push(field)
     }
 
@@ -506,6 +513,12 @@
     const ask = []
     for (const field of fields) {
       if (field.answered || field.kind === "file") continue
+      // Personal question, and the user lets Relay reuse their own answers:
+      // the server looks for one (it never asks the AI about these).
+      if (field.personal && kit && kit.personal_answers) {
+        ask.push(field)
+        continue
+      }
       if (field.blocked) {
         answers[field.id] = {
           status: "unknown",
@@ -688,7 +701,7 @@
   /** Read each custom dropdown's options (opens and closes it). */
   async function loadChoices(doc, fields) {
     for (const field of fields) {
-      if (field.kind !== "combobox" || field.answered || field.blocked || field.options.length) continue
+      if (field.kind !== "combobox" || field.answered || field.blocked === "consent" || field.options.length) continue
       const input = doc.querySelector(`[data-relay-id="${field.id}"]`)
       if (!input) continue
       try {
@@ -945,14 +958,16 @@
 
   /**
    * Questions the user answered themselves (or changed) on this form.
-   * Never: personal/demographic, legal or consent questions, resume
-   * details, files, single tick boxes.
+   * Personal questions only with { personal: true } (the user opted in).
+   * Never: ID numbers, legal or consent questions, resume details, files,
+   * single tick boxes.
    */
-  function captureAnswers(doc) {
+  function captureAnswers(doc, options = {}) {
     const { fields } = scan(doc)
     const items = []
     for (const field of fields) {
-      if (field.kind === "file" || field.kind === "checkbox" || field.blocked || PROFILE_KEYS.has(field.key)) continue
+      if (field.kind === "file" || field.kind === "checkbox" || PROFILE_KEYS.has(field.key)) continue
+      if (field.blocked && !(field.personal && options.personal)) continue
       if (!field.label || field.label.length < 3) continue
       const els = Array.from(doc.querySelectorAll(`[data-relay-id="${field.id}"]`))
       const now = readValue(field, els)
@@ -964,6 +979,7 @@
       if (field.description && !field.description.includes(answerText)) item.description = cut(field.description, 600)
       if (now.choices) item.choices = now.choices.slice(0, 20).map((c) => cut(c, 200))
       else item.value = String(now.value).slice(0, 5000)
+      if (field.personal) item.personal = true
       items.push(item)
       if (items.length >= 80) break
     }
@@ -976,7 +992,7 @@
    * When the user presses the form's Submit button, send what they typed.
    * Only real clicks count (the page's own scripts can't trigger it).
    */
-  function watchSubmit(doc, send) {
+  function watchSubmit(doc, send, options = {}) {
     const root = doc.documentElement
     if (!root || root.hasAttribute("data-relay-watch")) return
     root.setAttribute("data-relay-watch", "")
@@ -986,7 +1002,7 @@
       last = Date.now()
       let items = []
       try {
-        items = captureAnswers(doc)
+        items = captureAnswers(doc, options)
       } catch {
         return
       }

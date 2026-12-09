@@ -34,13 +34,27 @@ FIELD_TYPES = Literal[
 CHOICE_TYPES = {"select", "radio", "checkbox_group", "buttons"}
 
 # Never answered by the agent: the candidate decides.
-SENSITIVE = re.compile(
+# Personal questions: never answered by the AI. The user's own earlier
+# answer is reused only if they opted in (Preferences > Learned answers).
+PERSONAL = re.compile(
     r"\b(gender|sex|race|racial|ethnic\w*|hispanic|latin[oax]|veteran|disabilit\w*|pronouns?|"
-    r"sexual|orientation|transgender|date of birth|birth ?date|dob|age|social security|ssn|"
-    r"national (id|insurance)|nationalit\w*|citizenship|passport|religio\w*|marital|criminal|convict\w*|arrest\w*|"
+    r"sexual|orientation|transgender|date of birth|birth ?date|dob|age|"
+    r"nationalit\w*|citizenship|religio\w*|marital)\b",
+    re.I,
+)
+# ID numbers and legal history: never saved, never filled.
+NEVER_SAVE = re.compile(
+    r"\b(social security|ssn|national (id|insurance)|passport|criminal|convict\w*|arrest\w*|"
     r"felony|background check|drug test)\b",
     re.I,
 )
+SENSITIVE = re.compile(f"{PERSONAL.pattern}|{NEVER_SAVE.pattern}", re.I)
+
+
+def is_personal(question: str) -> bool:
+    """A personal question whose answer the user may let Relay keep."""
+
+    return bool(PERSONAL.search(question or "")) and not NEVER_SAVE.search(question or "")
 CONSENT = re.compile(
     r"\b(consent|i agree|agree to|privacy policy|terms (and|&) conditions|terms of (use|service)|"
     r"acknowledge|certify|attest|gdpr|data processing|text messages?|sms|whatsapp|marketing)\b",
@@ -212,6 +226,24 @@ def _validate(field: FormField, item: LLMFieldAnswer) -> dict:
     return _result(field.id, status, value=value, note=note)
 
 
+def _learned_match(field: FormField, learned: list[dict], company: str | None):
+    """(result, learned id) for the user's earlier answer to this question, or None."""
+
+    from services.learned_answer_service import key_similarity, question_key
+
+    if not learned:
+        return None
+    key = question_key(field.label, company)
+    score, match = max(
+        ((1.01 if item["key"] == key else key_similarity(key, item["key"]), item) for item in learned),
+        key=lambda pair: pair[0],
+    )
+    if score < 0.85:
+        return None
+    result = _from_learned(field, match, exact=score > 1)
+    return (result, match["id"]) if result else None
+
+
 def _from_learned(field: FormField, learned: dict, exact: bool) -> dict | None:
     """The user's earlier answer, fitted to this field (None if it doesn't fit)."""
 
@@ -262,6 +294,7 @@ def answer_fields(
     approved_answers: dict[str, str],
     standard_answers: dict[str, str],
     learned: list[dict] | None = None,
+    personal_ok: bool = False,
 ) -> dict:
     from services.learned_answer_service import answer_text, key_similarity, question_key
 
@@ -274,6 +307,14 @@ def answer_fields(
     for field in fields:
         reason = _blocked(field)
         if reason:
+            # Personal questions: only the user's own saved answer, if allowed.
+            if personal_ok and is_personal(field.label):
+                found = _learned_match(field, [i for i in learned if i.get("personal")], company)
+                if found:
+                    results[field.id] = found[0]
+                    learned_used.append(found[1])
+                    continue
+                reason = "Personal question: answer it yourself. Relay saves your answer when you submit."
             results[field.id] = _result(field.id, "unknown", note=reason)
             continue
 
@@ -295,18 +336,11 @@ def answer_fields(
                 continue
 
         # The user's own answer to this question on an earlier form.
-        if learned:
-            key = question_key(field.label, company)
-            score, match = max(
-                ((1.01 if item["key"] == key else key_similarity(key, item["key"]), item) for item in learned),
-                key=lambda pair: pair[0],
-            )
-            if score >= 0.85:
-                result = _from_learned(field, match, exact=score > 1)
-                if result:
-                    results[field.id] = result
-                    learned_used.append(match["id"])
-                    continue
+        found = _learned_match(field, [i for i in learned if not i.get("personal")], company)
+        if found:
+            results[field.id] = found[0]
+            learned_used.append(found[1])
+            continue
 
         ask.append(field)
 
@@ -326,6 +360,7 @@ def answer_fields(
                     (
                         (max(key_similarity(question_key(f.label, company), item["key"]) for f in ask), item)
                         for item in learned
+                        if not item.get("personal")  # never sent to the AI
                     ),
                     key=lambda pair: -pair[0],
                 )[:30]

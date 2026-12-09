@@ -5,10 +5,13 @@ When the user submits a form in the tab Relay opened, the extension sends
 the questions the user answered themselves (or changed). Next time a form
 asks the same question (or a very similar one), that answer is filled in.
 
-Never kept: personal/demographic, legal and consent questions, identity
-fields (they come from the resume), cover letters, files.
+Personal questions (gender, ethnicity, nationality...) are kept only if
+the user opted in: the answer is encrypted and never sent to the AI.
+Never kept: ID numbers, legal history, consent questions, identity fields
+(they come from the resume), files.
 """
 
+import json
 import re
 from datetime import datetime, timezone
 
@@ -21,6 +24,7 @@ from database.models import AnswerProfile, LearnedAnswer
 MAX_PER_USER = 300
 MAX_VALUE = 3000
 LEARNING_FLAG = "_learning_disabled"
+PERSONAL_FLAG = "_personal_enabled"
 
 STOPWORDS = set(
     "the a an and or of to for in on at with your you are is do does did have has what which how "
@@ -74,6 +78,24 @@ def key_similarity(a: str, b: str) -> float:
     return 2 * len(x & y) / (len(x) + len(y))
 
 
+def _read_answer(row: LearnedAnswer) -> dict | None:
+    from core.secret_box import SecretUnavailable, decrypt
+
+    data = dict(row.answer_json or {})
+    if "enc" in data:
+        try:
+            return json.loads(decrypt(data["enc"]))
+        except (SecretUnavailable, ValueError):
+            return None
+    return data
+
+
+def _store_answer(answer: dict, personal: bool) -> dict:
+    from core.secret_box import encrypt
+
+    return {"enc": encrypt(json.dumps(answer))} if personal else answer
+
+
 def answer_text(answer: dict) -> str:
     if answer.get("choices"):
         return ", ".join(answer["choices"])
@@ -82,38 +104,69 @@ def answer_text(answer: dict) -> str:
 
 # ------------------------------------------------------------ settings
 
-def learning_enabled(user_id: int) -> bool:
+def _flags(user_id: int) -> dict:
     with SessionLocal() as db:
         profile = db.get(AnswerProfile, user_id)
-        return not bool(profile and (profile.answers_json or {}).get(LEARNING_FLAG))
+        return dict((profile.answers_json if profile else None) or {})
 
 
-def set_learning_enabled(user_id: int, enabled: bool) -> bool:
+def learning_enabled(user_id: int) -> bool:
+    return not bool(_flags(user_id).get(LEARNING_FLAG))
+
+
+def personal_enabled(user_id: int) -> bool:
+    """Off unless the user turned it on."""
+
+    flags = _flags(user_id)
+    return bool(flags.get(PERSONAL_FLAG)) and not flags.get(LEARNING_FLAG)
+
+
+def _set_flag(user_id: int, flag: str, on: bool):
     with SessionLocal() as db:
         profile = db.get(AnswerProfile, user_id)
         if profile is None:
             profile = AnswerProfile(user_id=user_id, answers_json={})
             db.add(profile)
         answers = dict(profile.answers_json or {})
-        if enabled:
-            answers.pop(LEARNING_FLAG, None)
+        if on:
+            answers[flag] = True
         else:
-            answers[LEARNING_FLAG] = True
+            answers.pop(flag, None)
         profile.answers_json = answers
         profile.updated_at = _now()
         db.commit()
+
+
+def set_learning_enabled(user_id: int, enabled: bool) -> bool:
+    _set_flag(user_id, LEARNING_FLAG, not enabled)
     return enabled
+
+
+def set_personal_enabled(user_id: int, enabled: bool) -> int:
+    """Turning it off deletes the saved personal answers. Returns how many."""
+
+    _set_flag(user_id, PERSONAL_FLAG, enabled)
+    if enabled:
+        return 0
+    with SessionLocal() as db:
+        count = db.execute(
+            delete(LearnedAnswer).where(LearnedAnswer.user_id == user_id, LearnedAnswer.personal.is_(True))
+        ).rowcount
+        db.commit()
+        return count
 
 
 # --------------------------------------------------------------- store
 
 def _serialize(row: LearnedAnswer) -> dict:
+    answer = _read_answer(row) or {}
     return {
         "id": row.id,
         "question": row.question,
         "type": row.field_type,
-        "answer": answer_text(row.answer_json or {}),
-        "choices": list((row.answer_json or {}).get("choices") or []),
+        "personal": bool(row.personal),
+        "answer": answer_text(answer) if answer else "(can't be read: the encryption key changed)",
+        "choices": list(answer.get("choices") or []),
         "source_host": row.source_host,
         "use_count": row.use_count,
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
@@ -133,19 +186,25 @@ def list_learned(user_id: int) -> list[dict]:
 def learned_for_matching(user_id: int) -> list[dict]:
     with SessionLocal() as db:
         rows = db.scalars(select(LearnedAnswer).where(LearnedAnswer.user_id == user_id)).all()
-        return [
-            {"id": r.id, "question": r.question, "key": r.question_key, "type": r.field_type, "answer": dict(r.answer_json or {})}
-            for r in rows
-        ]
+        items = []
+        for r in rows:
+            answer = _read_answer(r)
+            if answer:
+                items.append(
+                    {"id": r.id, "question": r.question, "key": r.question_key, "type": r.field_type,
+                     "personal": bool(r.personal), "answer": answer}
+                )
+        return items
 
 
 def save_learned(user_id: int, items: list[dict], *, company: str | None, source_host: str | None) -> int:
     """Upsert answers by question. Returns how many were saved."""
 
-    from services.form_answer_service import CONSENT, SENSITIVE
+    from services.form_answer_service import CONSENT, NEVER_SAVE, is_personal
 
     if not learning_enabled(user_id):
         return 0
+    personal_ok = personal_enabled(user_id)
 
     saved = 0
     now = _now()
@@ -153,7 +212,10 @@ def save_learned(user_id: int, items: list[dict], *, company: str | None, source
         for item in items:
             question = _clean(item.get("label"), 400)
             text = f"{question} {item.get('description') or ''}"
-            if not question or SENSITIVE.search(question) or CONSENT.search(text):
+            if not question or NEVER_SAVE.search(question) or CONSENT.search(text):
+                continue
+            personal = is_personal(question)
+            if personal and not personal_ok:
                 continue
 
             choices = [_clean(c, 200) for c in (item.get("choices") or []) if _clean(c, 200)][:20]
@@ -173,7 +235,8 @@ def save_learned(user_id: int, items: list[dict], *, company: str | None, source
                 db.add(row)
             row.question = question
             row.field_type = str(item.get("type") or "text")[:20]
-            row.answer_json = answer
+            row.personal = personal
+            row.answer_json = _store_answer(answer, personal)
             row.source_host = _clean(source_host, 255) or None
             row.updated_at = now
             saved += 1
@@ -200,10 +263,12 @@ def update_learned(user_id: int, learned_id: int, answer: str) -> dict:
         row = db.scalar(select(LearnedAnswer).where(LearnedAnswer.id == learned_id, LearnedAnswer.user_id == user_id))
         if row is None:
             raise LookupError("Saved answer not found.")
-        if (row.answer_json or {}).get("choices"):
-            row.answer_json = {"choices": [c.strip() for c in answer.split(",") if c.strip()][:20]}
+        old = _read_answer(row) or {}
+        if old.get("choices"):
+            new = {"choices": [c.strip() for c in answer.split(",") if c.strip()][:20]}
         else:
-            row.answer_json = {"value": answer}
+            new = {"value": answer}
+        row.answer_json = _store_answer(new, bool(row.personal))
         row.updated_at = _now()
         db.commit()
         return _serialize(row)

@@ -461,6 +461,8 @@ def _resume_for(db, application: Application):
 def build_kit(user: dict, public_id: str) -> dict:
     """Everything the extension needs to fill this one application."""
 
+    from services.learned_answer_service import personal_enabled
+
     with SessionLocal() as db:
         session, application = _session_application(db, user["id"], public_id)
         job = db.get(Job, application.job_id)
@@ -506,6 +508,8 @@ def build_kit(user: dict, public_id: str) -> dict:
             },
             "cover_note": payload.get("cover_note") or "",
             "answers": answers,
+            # The user lets Relay keep and reuse their answers to personal questions.
+            "personal_answers": personal_enabled(user["id"]),
             "resume": {
                 "available": has_file,
                 "file_name": Path(resume.file_path).name if has_file else None,
@@ -573,7 +577,7 @@ def answer_form(user: dict, public_id: str, fields: list) -> dict:
 
     from services.answer_profile_service import get_standard_answers
     from services.form_answer_service import answer_fields
-    from services.learned_answer_service import learned_for_matching, mark_used
+    from services.learned_answer_service import learned_for_matching, mark_used, personal_enabled
 
     with SessionLocal() as db:
         _, application = _session_application(db, user["id"], public_id)
@@ -599,6 +603,7 @@ def answer_form(user: dict, public_id: str, fields: list) -> dict:
         approved_answers={str(q): str(a) for q, a in answers.items() if a},
         standard_answers=get_standard_answers(user["id"]),
         learned=learned_for_matching(user["id"]),
+        personal_ok=personal_enabled(user["id"]),
     )
     mark_used(user["id"], reply.pop("learned_used", []))
     return reply

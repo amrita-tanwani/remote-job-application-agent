@@ -452,6 +452,7 @@ export type LearnedAnswer = {
   id: number
   question: string
   type: string
+  personal: boolean
   answer: string
   choices: string[]
   source_host: string | null
@@ -462,14 +463,18 @@ export type LearnedAnswer = {
 export const useLearnedAnswers = () =>
   useQuery({
     queryKey: keys.learned,
-    queryFn: () => api<{ learning_enabled: boolean; items: LearnedAnswer[] }>("preferences/learned"),
+    queryFn: () =>
+      api<{ learning_enabled: boolean; personal_enabled: boolean; items: LearnedAnswer[] }>("preferences/learned"),
   })
 
 export function useSetLearning() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (enabled: boolean) =>
-      api<{ learning_enabled: boolean }>("preferences/learned/settings", { method: "PUT", body: json({ enabled }) }),
+    mutationFn: (change: { enabled?: boolean; personal?: boolean }) =>
+      api<{ learning_enabled: boolean; personal_enabled: boolean; deleted: number }>("preferences/learned/settings", {
+        method: "PUT",
+        body: json(change),
+      }),
     onSuccess: () => qc.invalidateQueries({ queryKey: keys.learned }),
   })
 }
