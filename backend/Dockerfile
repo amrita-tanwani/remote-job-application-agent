@@ -22,10 +22,13 @@ WORKDIR /app
 
 # Dependencies first (cached until pyproject.toml / uv.lock change).
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
+# No uv cache: it would land in /home/app/.cache owned by root, and the
+# "app" user couldn't write the embedding model there.
+RUN uv sync --frozen --no-dev --no-install-project --no-cache
 
 COPY . .
-RUN sed -i 's/\r$//' docker-entrypoint.sh && chmod +x docker-entrypoint.sh
+RUN sed -i 's/\r$//' docker-entrypoint.sh && chmod +x docker-entrypoint.sh \
+    && chown -R app:app /home/app
 
 # Download the embedding model now, so the first job search doesn't.
 USER app
