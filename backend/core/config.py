@@ -46,6 +46,15 @@ class Settings(BaseSettings):
     # Allow SMTP servers on private/loopback addresses (local testing only).
     SMTP_ALLOW_PRIVATE_HOSTS: bool = False
 
+    # "Connect Gmail": sends through the Gmail API over HTTPS (works where
+    # outbound SMTP ports are blocked, e.g. Railway Trial/Hobby). A Google
+    # Cloud OAuth client of type "Web application"; the redirect URI is the
+    # frontend's /api/mail/google/callback and must be registered there.
+    # Leave unset to offer SMTP only.
+    GOOGLE_OAUTH_CLIENT_ID: str | None = None
+    GOOGLE_OAUTH_CLIENT_SECRET: str | None = None
+    GOOGLE_OAUTH_REDIRECT_URI: str | None = None
+
     # Per-account lockout after repeated wrong passwords (any IP).
     LOGIN_MAX_FAILURES: int = Field(default=5, gt=0)
     LOGIN_FAILURE_WINDOW_MINUTES: int = Field(default=15, gt=0)

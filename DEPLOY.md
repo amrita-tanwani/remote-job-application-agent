@@ -100,6 +100,43 @@ public, but the backend refuses every request without the shared secret
    (`https://<your-app>.vercel.app`) and pair with a new code from
    Settings → Browser extension.
 
+## 6. Email sending: Connect Gmail (Google OAuth)
+
+Railway blocks outgoing SMTP (ports 25, 465, 587) on the Trial and Hobby
+plans, so Gmail/Outlook/SMTP accounts fail there with "Couldn't connect to
+the mail server". "Connect Gmail" sends through the Gmail API over HTTPS
+instead, which works on any plan. Without these variables the app offers
+SMTP only.
+
+1. console.cloud.google.com → create (or pick) a project.
+2. **APIs & Services → Library** → enable the **Gmail API**.
+3. **Google Auth Platform** (OAuth consent screen):
+   - **Branding**: app name, support email, your Vercel domain as an
+     authorized domain.
+   - **Audience**: User type **External**. Then **Publish app** so it is
+     *In production*. While it stays in *Testing*, only listed test users
+     can connect and Google expires their access after 7 days.
+   - **Data Access**: add the scopes `openid`, `.../auth/userinfo.email`
+     and `.../auth/gmail.send`.
+4. **Clients → Create client** → type **Web application**, authorized
+   redirect URI: `https://<your-app>.vercel.app/api/mail/google/callback`
+   (your real frontend domain; it must match exactly).
+5. In Railway, add the variables and redeploy:
+
+   | Name | Value |
+   |---|---|
+   | `GOOGLE_OAUTH_CLIENT_ID` | the client ID |
+   | `GOOGLE_OAUTH_CLIENT_SECRET` | the client secret |
+   | `GOOGLE_OAUTH_REDIRECT_URI` | the same redirect URI as in step 4 |
+
+6. Settings → Email sending → **Connect Gmail**.
+
+`gmail.send` is a *sensitive* scope. Until Google verifies the app (submit
+it from **Verification Center**), users see an "unverified app" warning and
+at most 100 users can connect. Relay stores only an encrypted refresh token
+(with `SECRETS_ENCRYPTION_KEY`) and can send but not read mail. Removing the
+account in Settings revokes the access at Google.
+
 ## Things to know
 
 - **Production starts with an empty database.** Your local data stays on
