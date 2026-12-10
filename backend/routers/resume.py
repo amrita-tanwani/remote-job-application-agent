@@ -29,7 +29,8 @@ router = APIRouter(
 
 logger = logging.getLogger(__name__)
 
-MAX_FILE_SIZE = 5 * 1024 * 1024
+# 4 MB: requests through Vercel can't be larger than 4.5 MB.
+MAX_FILE_SIZE = 4 * 1024 * 1024
 
 ALLOWED_TYPES = {
     ".pdf": {"application/pdf", "application/octet-stream"},
@@ -60,7 +61,7 @@ async def upload_resume(
     file: UploadFile = File(...),
     current_user=Depends(get_current_user)
 ):
-    """Upload a PDF or DOCX (max 5 MB) and parse it into a profile.
+    """Upload a PDF or DOCX (max 4 MB) and parse it into a profile.
 
     The new resume becomes the active one. Review the parsed profile and
     correct it with PATCH /resumes/{id} before starting a job search.
@@ -85,7 +86,7 @@ async def upload_resume(
     if len(file_content) > MAX_FILE_SIZE:
         raise HTTPException(
             status_code=413,
-            detail="Resume file must not exceed 5 MB."
+            detail="Resume file must not exceed 4 MB."
         )
 
     # Magic bytes.

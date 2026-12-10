@@ -6,6 +6,10 @@ import type { NextRequest, NextResponse } from "next/server"
 /** FastAPI base URL, only known to the Next.js server. */
 export const BACKEND_URL = (process.env.BACKEND_URL ?? "http://127.0.0.1:8000").replace(/\/$/, "")
 
+// Proves to a publicly reachable backend (PROXY_SECRET there) that the
+// request comes from this server. Must match the backend's value.
+const PROXY_SECRET = process.env.BACKEND_PROXY_SECRET ?? ""
+
 export const ACCESS_COOKIE = "relay_at"
 export const REFRESH_COOKIE = "relay_rt"
 
@@ -51,6 +55,7 @@ export function clientIp(request: NextRequest): string | null {
 /** Headers the backend uses for logging and per-client rate limits. */
 export function forwardedHeaders(request: NextRequest): Record<string, string> {
   const headers: Record<string, string> = {}
+  if (PROXY_SECRET) headers["X-Relay-Proxy"] = PROXY_SECRET
   const ip = clientIp(request)
   if (ip) headers["X-Forwarded-For"] = ip
   const requestId = request.headers.get("x-request-id")

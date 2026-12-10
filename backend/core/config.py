@@ -82,6 +82,23 @@ class Settings(BaseSettings):
     # the first X-Forwarded-For address. Only enable when the API is not
     # reachable directly, or clients could spoof the header.
     TRUST_PROXY_HEADERS: bool = False
+    # When the API must be public (e.g. Railway behind a Vercel frontend):
+    # a long random secret that only the Next.js server sends, in the
+    # X-Relay-Proxy header. Every other request is refused (health checks
+    # excepted), and X-Forwarded-For is then trusted for rate limits.
+    PROXY_SECRET: str | None = None
+
+    @field_validator("PROXY_SECRET")
+    @classmethod
+    def _proxy_secret_strength(cls, value: str | None) -> str | None:
+        if value is not None and value.strip() == "":
+            return None
+        if value is not None and (len(value) < 32 or len(set(value)) < 8):
+            raise ValueError(
+                "PROXY_SECRET must be a long random string (32+ characters). Generate one with: "
+                "python -c \"import secrets; print(secrets.token_urlsafe(48))\""
+            )
+        return value
 
     # ------------------------------------------------------------------
     # Agent behaviour

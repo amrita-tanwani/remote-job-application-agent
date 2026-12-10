@@ -16,6 +16,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from core.config import settings
 from core.middleware import (
     BodySizeLimitMiddleware,
+    ProxySecretMiddleware,
     RateLimitMiddleware,
     RequestContextMiddleware,
     configure_logging,
@@ -84,6 +85,8 @@ app = FastAPI(
 
 # Middleware: the last one added runs first (outermost).
 app.add_middleware(RateLimitMiddleware)
+# Before rate limiting: requests without the frontend's secret stop here.
+app.add_middleware(ProxySecretMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,

@@ -382,3 +382,44 @@ def test_timeout_sweep_and_active_check_ignore_drafts(seeded):
     with SessionLocal() as db:
         db.get(AgentRun, draft_id).status = "completed"
         db.commit()
+
+
+# ----------------------------------------------------------------------
+# Public API behind the frontend (PROXY_SECRET)
+# ----------------------------------------------------------------------
+
+def test_proxy_secret_only_lets_the_frontend_in(client, seeded, monkeypatch):
+    from core import middleware
+    from core.config import settings
+
+    secret = "s3cret-from-vercel-" + "x7Kq9Zp2Lm4Rt8Vw"
+    monkeypatch.setattr(settings, "PROXY_SECRET", secret)
+    body = {"email": "nobody@example.com", "password": "wrong-password"}
+
+    # Health checks stay open (Railway calls them).
+    assert client.get("/api/v1/health").status_code == 200
+
+    # Anyone else is refused before anything runs, docs included.
+    for headers in ({}, {"X-Relay-Proxy": "guess"}, {"X-Relay-Proxy": secret[:-1]}):
+        refused = client.post("/api/v1/auth/login", json=body, headers=headers)
+        assert refused.status_code == 403 and refused.json()["code"] == "forbidden"
+    assert client.get("/openapi.json").status_code == 403
+
+    # The frontend gets through (wrong password -> 401 from the real route).
+    passed = client.post("/api/v1/auth/login", json=body, headers={"X-Relay-Proxy": secret})
+    assert passed.status_code == 401
+
+    # And its X-Forwarded-For is trusted for per-user rate limits.
+    monkeypatch.setattr(settings, "TRUST_PROXY_HEADERS", False)
+    request = type("R", (), {"headers": {"X-Forwarded-For": "203.0.113.9"}, "client": type("C", (), {"host": "10.1.1.1"})()})()
+    assert middleware.client_ip(request) == "203.0.113.9"
+
+
+def test_weak_proxy_secret_is_rejected():
+    from pydantic import ValidationError
+
+    from core.config import Settings
+
+    with pytest.raises(ValidationError):
+        Settings(PROXY_SECRET="short")
+    assert Settings(PROXY_SECRET="").PROXY_SECRET is None

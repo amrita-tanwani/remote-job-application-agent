@@ -7,13 +7,14 @@ import { toast } from "sonner"
 import { useUploadResume } from "@/lib/queries"
 import { cn } from "@/lib/utils"
 
-const MAX_BYTES = 5 * 1024 * 1024
+// Uploads pass through Vercel, which refuses requests over 4.5 MB.
+const MAX_BYTES = 4 * 1024 * 1024
 const ACCEPT = ".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 function validate(file: File) {
   const name = file.name.toLowerCase()
   if (!name.endsWith(".pdf") && !name.endsWith(".docx")) return "Use a PDF or DOCX file."
-  if (file.size > MAX_BYTES) return "The file must be 5 MB or smaller."
+  if (file.size > MAX_BYTES) return "The file must be 4 MB or smaller."
   if (file.size === 0) return "This file is empty."
   return null
 }
@@ -92,7 +93,7 @@ export function ResumeDropzone({ compact = false, onUploaded }: { compact?: bool
             </button>
           </p>
           <p className="mt-1 font-mono text-[11px] tracking-[0.04em] text-muted-foreground uppercase">
-            PDF or DOCX · up to 5 MB
+            PDF or DOCX · up to 4 MB
           </p>
         </>
       )}

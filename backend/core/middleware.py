@@ -3,6 +3,7 @@ Middleware (outermost first): request ID -> logging -> CORS -> rate limit.
 Error handling lives in exception handlers; auth is a dependency.
 """
 
+import hmac
 import json
 import logging
 import threading
@@ -99,10 +100,40 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         return response
 
 
-def client_ip(request: Request) -> str:
-    """The caller's IP; trusts X-Forwarded-For only when configured to."""
+class ProxySecretMiddleware:
+    """With PROXY_SECRET set, only the Next.js server (which sends it in
+    X-Relay-Proxy) may call the API. Health checks stay open."""
 
-    if settings.TRUST_PROXY_HEADERS:
+    OPEN_PATHS = {"/api/v1/health", "/api/v1/ready"}
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        secret = settings.PROXY_SECRET
+        if scope["type"] != "http" or not secret or scope.get("path") in self.OPEN_PATHS:
+            return await self.app(scope, receive, send)
+
+        sent = ""
+        for name, value in scope.get("headers") or []:
+            if name == b"x-relay-proxy":
+                sent = value.decode("latin-1")
+                break
+        if hmac.compare_digest(sent.encode(), secret.encode()):
+            return await self.app(scope, receive, send)
+
+        response = JSONResponse(
+            status_code=403,
+            content={"code": "forbidden", "message": "This API is only reachable through the Relay app."},
+        )
+        await response(scope, receive, send)
+
+
+def client_ip(request: Request) -> str:
+    """The caller's IP; trusts X-Forwarded-For only when configured to
+    (or when every request is known to come from the Next.js server)."""
+
+    if settings.TRUST_PROXY_HEADERS or settings.PROXY_SECRET:
         forwarded = request.headers.get("X-Forwarded-For", "")
         first = forwarded.split(",")[0].strip()
 
@@ -198,7 +229,7 @@ class BodySizeLimitMiddleware:
     """Reject request bodies over the limit while they stream in, before
     the multipart parser spools them (pure ASGI, so nothing is buffered).
 
-    Resume uploads may be up to MAX_UPLOAD_BYTES (5 MB file + form
+    Resume uploads may be up to MAX_UPLOAD_BYTES (4 MB file + form
     overhead); every other request up to MAX_BODY_BYTES.
     """
 
