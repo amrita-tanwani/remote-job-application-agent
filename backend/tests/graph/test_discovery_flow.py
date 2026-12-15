@@ -89,3 +89,50 @@ def test_discover_run_ranks_and_saves_matches(seeded, monkeypatch):
     assert matches[0]["matched_skills"]
     assert matches[0]["gaps"] == ["Kubernetes"]
     assert 0 < matches[0]["score"] <= 100
+
+
+def test_new_resume_changes_search_titles_and_match_list(seeded):
+    from agents.discovery_agent import filter_jobs
+    from database.connection import SessionLocal
+    from database.models import JobMatch, Resume
+    from services.match_repository import get_user_matches, save_match
+    from services.resume_repository import save_resume
+
+    jobs = [
+        {"title": "Backend Developer", "company": "A", "remote_scope": "Worldwide"},
+        {"title": "Data Analyst", "company": "B", "remote_scope": "Worldwide"},
+    ]
+    preferences = {"titles": ["Backend Developer"]}
+
+    # The new resume's titles are searched too, next to the Preferences titles.
+    eligible, _, _ = filter_jobs(jobs, preferences, {"titles": ["Data Analyst"]})
+    assert {job["title"] for job in eligible} == {"Backend Developer", "Data Analyst"}
+    eligible, _, _ = filter_jobs(jobs, preferences, {"titles": []})
+    assert {job["title"] for job in eligible} == {"Backend Developer"}
+
+    user_id = seeded["user_id"]
+    before = get_user_matches(user_id)
+    assert [m["match_id"] for m in before] == [seeded["match_id"]]
+
+    # Scoring the same job again reuses its match.
+    with SessionLocal() as db:
+        old_job = db.get(JobMatch, seeded["match_id"]).job_id
+    same = save_match(user_id=user_id, job_id=old_job, resume_id=seeded["resume_id"],
+                             score=50, rationale="x", status="new")
+    assert same == seeded["match_id"], "one match per job"
+
+    new_resume = save_resume(user_id, "new.pdf", "text", {"titles": ["Data Analyst"]})
+    assert get_user_matches(user_id) == [], "old resume's untouched matches are hidden"
+
+    # Scoring against the new resume brings the job back under it.
+    save_match(user_id=user_id, job_id=old_job, resume_id=new_resume, score=70, rationale="new")
+    after = get_user_matches(user_id)
+    assert [(m["match_id"], m["resume_id"], m["score"]) for m in after] == [(seeded["match_id"], new_resume, 70)]
+
+    # Switching back to the old resume shows nothing new, but a shortlist stays.
+    with SessionLocal() as db:
+        db.get(JobMatch, seeded["match_id"]).status = "shortlisted"
+        for r in db.query(Resume).filter(Resume.user_id == user_id):
+            r.is_active = r.id == seeded["resume_id"]
+        db.commit()
+    assert [m["match_id"] for m in get_user_matches(user_id)] == [seeded["match_id"]]

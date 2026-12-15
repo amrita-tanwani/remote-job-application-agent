@@ -146,6 +146,8 @@ export function useUploadResume() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: keys.resume })
       qc.invalidateQueries({ queryKey: keys.resumes })
+      // The match list follows the active resume.
+      qc.invalidateQueries({ queryKey: ["matches"] })
     },
   })
 }
@@ -167,6 +169,8 @@ export function useActivateResume() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: keys.resume })
       qc.invalidateQueries({ queryKey: keys.resumes })
+      // The match list follows the active resume.
+      qc.invalidateQueries({ queryKey: ["matches"] })
     },
   })
 }
@@ -178,6 +182,8 @@ export function useDeleteResume() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: keys.resume })
       qc.invalidateQueries({ queryKey: keys.resumes })
+      // The match list follows the active resume.
+      qc.invalidateQueries({ queryKey: ["matches"] })
     },
   })
 }

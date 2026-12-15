@@ -511,3 +511,28 @@ def test_personal_answers_are_opt_in_encrypted_and_never_sent_to_the_ai(client, 
         f"/api/v1/extension/client/sessions/{session_id}/answers", json={"fields": fields[:1]}, headers=ext
     ).json()
     assert reply["answers"][0]["status"] == "unknown"
+
+
+def test_mail_connection_failures_get_a_clear_message():
+    import errno
+    import socket
+    import ssl
+    from types import SimpleNamespace
+
+    from services.mail_service import _login_error
+
+    row = SimpleNamespace(smtp_host="smtp.gmail.com", smtp_port=587, provider="gmail")
+    blocked = [
+        OSError(errno.ENETUNREACH, "Network is unreachable"),  # what Railway Hobby gives
+        ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused"),
+        TimeoutError("timed out"),
+        socket.timeout("timed out"),
+    ]
+    for error in blocked:
+        message = str(_login_error(row, error))
+        assert "Couldn't connect to the mail server smtp.gmail.com (port 587)" in message, (error, message)
+        assert "OSError" not in message
+
+    assert "Couldn't find the mail server" in str(_login_error(row, socket.gaierror(-2, "Name or service not known")))
+    assert "secure connection" in str(_login_error(row, ssl.SSLError(1, "bad handshake")))
+    assert "App Password" in str(_login_error(row, smtplib.SMTPAuthenticationError(535, b"bad")))

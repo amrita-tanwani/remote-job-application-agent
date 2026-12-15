@@ -10,9 +10,14 @@
  */
 
 import "./lib/fill.js"
+import { PRODUCTION_APP_URL, isLocalAppUrl, normalizeAppUrl } from "./lib/config.js"
+
+export { normalizeAppUrl }
 
 const VERSION = chrome.runtime.getManifest().version
-const DEFAULT_APP_URL = "http://localhost:3000"
+const DEFAULT_APP_URL = PRODUCTION_APP_URL
+// Bumped when the default address changes; see moveToProduction().
+const ADDRESS_VERSION = "production-1"
 const BRIDGE_ID = "relay-bridge"
 
 // Navigations that mean the user went somewhere else on purpose.
@@ -41,17 +46,6 @@ async function getBound() {
 async function setBound(bound) {
   if (bound) await chrome.storage.session.set({ bound })
   else await chrome.storage.session.remove("bound")
-}
-
-export function normalizeAppUrl(value) {
-  let url
-  try {
-    url = new URL(String(value || "").trim())
-  } catch {
-    return null
-  }
-  if (!["http:", "https:"].includes(url.protocol)) return null
-  return url.origin
 }
 
 function originOf(value) {
@@ -91,7 +85,7 @@ async function api(path, { method = "GET", body, raw = false, auth = true } = {}
       redirect: "error",
     })
   } catch {
-    throw new RelayError(`Can't reach Relay at ${appUrl}. Is it running?`, "offline")
+    throw new RelayError(`Can't reach Relay at ${appUrl}. Check your internet connection and try again.`, "offline")
   }
 
   if (response.status === 401 && auth) {
@@ -141,14 +135,33 @@ async function announceStatus() {
   for (const tab of tabs) chrome.tabs.sendMessage(tab.id, { type: "status-changed" }).catch(() => undefined)
 }
 
-chrome.runtime.onInstalled.addListener(() => registerBridge().catch(console.error))
+/**
+ * Extensions paired with a Relay on this computer (localhost) move to the
+ * live site once, and ask to be connected again: a local token doesn't
+ * work there. Someone who enters a local address afterwards keeps it.
+ */
+async function moveToProduction() {
+  const { appUrl, addressVersion } = await chrome.storage.local.get(["appUrl", "addressVersion"])
+  if (addressVersion === ADDRESS_VERSION) return
+  if (appUrl && isLocalAppUrl(appUrl)) {
+    await chrome.storage.local.remove(["appUrl", "token", "email"])
+    await setBound(null)
+  }
+  await chrome.storage.local.set({ addressVersion: ADDRESS_VERSION })
+}
+
+chrome.runtime.onInstalled.addListener(() =>
+  moveToProduction()
+    .then(registerBridge)
+    .catch(console.error),
+)
 chrome.runtime.onStartup.addListener(() => registerBridge().catch(console.error))
 
 // ------------------------------------------------------------------ pairing
 
 async function pair(appUrlInput, code) {
   const appUrl = normalizeAppUrl(appUrlInput)
-  if (!appUrl) throw new RelayError("Enter the address of Relay, like http://localhost:3000.")
+  if (!appUrl) throw new RelayError(`Enter Relay's address (https://), like ${PRODUCTION_APP_URL}.`)
   const cleanCode = String(code || "").toUpperCase().replace(/[^A-Z0-9]/g, "")
   if (cleanCode.length !== 8) throw new RelayError("The code has 8 characters, like ABCD-2345.")
 

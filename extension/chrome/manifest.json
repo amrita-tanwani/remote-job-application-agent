@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Relay Autofill",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Fills the job application you approved in Relay, in the tab Relay opened. You check it and press Submit.",
   "minimum_chrome_version": "116",
   "permissions": ["storage", "scripting", "webNavigation"],

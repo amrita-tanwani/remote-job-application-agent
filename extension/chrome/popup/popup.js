@@ -29,7 +29,7 @@ async function render() {
   }
 
   if (!state.paired) {
-    $("app-url").value = state.appUrl || "http://localhost:3000"
+    $("app-url").value = state.appUrl || "https://relay-remote.vercel.app"
     view("connect")
     return
   }

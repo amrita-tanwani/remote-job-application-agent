@@ -218,7 +218,7 @@ export default function MatchesView() {
         <EmptyState
           icon={Sparkles}
           title="No matches yet"
-          description="Start a job search. When it finishes, ranked roles show up here."
+          description="Start a job search. When it finishes, roles ranked for your active resume show up here."
           action={<StartRunButton label="Start a search" />}
         />
       ) : visible.length === 0 ? (

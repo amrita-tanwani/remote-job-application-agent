@@ -269,7 +269,10 @@ function ResumeFiles({ active }: { active: Resume }) {
                       <DropdownMenuItem
                         onClick={() =>
                           activate.mutate(r.resume_id, {
-                            onSuccess: () => toast.success("Resume set as active."),
+                            onSuccess: () =>
+                              toast.success("Resume set as active.", {
+                                description: "Start a new search to see jobs for this resume.",
+                              }),
                             onError: (e) => toast.error(e.message),
                           })
                         }

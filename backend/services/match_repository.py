@@ -2,7 +2,7 @@ from sqlalchemy import select
 
 from core.config import settings
 from database.connection import SessionLocal
-from database.models import Job, JobMatch
+from database.models import Job, JobMatch, Resume
 
 
 # Matches in these states reflect a user decision and are never overwritten.
@@ -168,6 +168,20 @@ def get_user_matches(
             select(JobMatch, Job)
             .join(Job, Job.id == JobMatch.job_id)
             .where(JobMatch.user_id == user_id)
+        )
+
+        # Matches the user hasn't acted on belong to the resume they were
+        # scored for: after a resume change only the new resume's show
+        # (shortlisted, rejected and applied ones always stay).
+        active_resume = (
+            select(Resume.id)
+            .where(Resume.user_id == user_id, Resume.is_active.is_(True))
+            .order_by(Resume.created_at.desc(), Resume.id.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        statement = statement.where(
+            (JobMatch.status != "new") | (JobMatch.resume_id == active_resume)
         )
 
         if status:

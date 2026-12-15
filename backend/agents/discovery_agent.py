@@ -533,14 +533,18 @@ def search_jobs(sources=None) -> tuple[list[dict], dict]:
 def filter_jobs(jobs, preferences, profile):
     preferences = preferences or {}
 
-    preferred_titles = [
-        title.strip()
-        for title in (preferences.get("titles") or [])
-        if isinstance(title, str) and title.strip()
-    ] or [
-        title for title in (profile or {}).get("titles", [])
-        if isinstance(title, str) and title.strip()
-    ]
+    # The titles in Preferences plus the active resume's titles: the
+    # Preferences titles are pre-filled from the first resume, so without the
+    # resume's own titles a new resume would find the same jobs as the old one.
+    preferred_titles = []
+    seen_titles = set()
+    for title in [
+        *(preferences.get("titles") or []),
+        *((profile or {}).get("titles") or []),
+    ]:
+        if isinstance(title, str) and title.strip() and title.strip().lower() not in seen_titles:
+            seen_titles.add(title.strip().lower())
+            preferred_titles.append(title.strip())
 
     excluded_companies = {
         company.strip().lower()

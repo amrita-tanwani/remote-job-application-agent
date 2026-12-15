@@ -7,7 +7,9 @@ Password (Google Account > Security > 2-Step Verification > App
 passwords); the normal account password is refused by Google.
 """
 
+import errno
 import ipaddress
+import logging
 import re
 import smtplib
 import socket
@@ -30,6 +32,20 @@ PRESETS = {
 ALLOWED_PORTS = {25, 465, 587, 2525}
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 HOST_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
+
+
+logger = logging.getLogger(__name__)
+
+# The connection itself failed: nothing to do with the user's settings.
+# Often the host blocks outgoing SMTP (Railway's Trial and Hobby plans do).
+CONNECT_ERRNOS = {
+    errno.ENETUNREACH,
+    errno.EHOSTUNREACH,
+    errno.ECONNREFUSED,
+    errno.ECONNRESET,
+    errno.ETIMEDOUT,
+    errno.EADDRNOTAVAIL,
+}
 
 
 class MailError(Exception):
@@ -139,7 +155,24 @@ def delete_mail_settings(user_id: int) -> bool:
         return True
 
 
+def _blocked_message(row) -> str:
+    return (
+        f"Couldn't connect to the mail server {row.smtp_host} (port {row.smtp_port}). "
+        "The server Relay runs on can't reach mail servers right now (outgoing email may be "
+        "blocked by the hosting provider). Your settings are saved; sending will work once "
+        "outgoing email is allowed."
+    )
+
+
 def _login_error(row, error: Exception) -> MailError:
+    if isinstance(error, OSError) and not isinstance(error, (ssl.SSLError, smtplib.SMTPException)):
+        # Details for whoever runs Relay; the user gets a plain message.
+        logger.warning(
+            "SMTP connection to %s:%s failed: %s (errno %s)",
+            row.smtp_host, row.smtp_port, error.__class__.__name__, getattr(error, "errno", None),
+        )
+    if isinstance(error, socket.gaierror):
+        return MailError(f"Couldn't find the mail server {row.smtp_host}. Check the server name.")
     if isinstance(error, smtplib.SMTPAuthenticationError):
         if row.provider == "gmail":
             return MailError(
@@ -148,7 +181,9 @@ def _login_error(row, error: Exception) -> MailError:
             )
         return MailError("The mail server refused the username or password.")
     if isinstance(error, (socket.timeout, TimeoutError)):
-        return MailError(f"The mail server {row.smtp_host} didn't answer in time.")
+        return MailError(_blocked_message(row))
+    if isinstance(error, ConnectionError) or getattr(error, "errno", None) in CONNECT_ERRNOS:
+        return MailError(_blocked_message(row))
     if isinstance(error, (ssl.SSLError, smtplib.SMTPNotSupportedError)):
         return MailError("Couldn't set up a secure connection. Check the port and security setting.")
     if isinstance(error, smtplib.SMTPRecipientsRefused):

@@ -17,8 +17,11 @@ else.
 
 1. In Relay, go to **Settings → Browser extension** and press
    **Create code** (one-time, valid 10 minutes).
-2. Open the extension, set **Relay address** to the address you use for
-   Relay (default `http://localhost:3000`) and enter the code.
+2. Open the extension, enter the code and press **Connect**. The
+   **Relay address** is already set to the live site,
+   `https://relay-remote.vercel.app`. Change it only when you run Relay
+   on your own computer (`http://localhost:3000`); any other address must
+   start with `https://`.
 
 ## Apply
 

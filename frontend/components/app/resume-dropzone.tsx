@@ -33,7 +33,9 @@ export function ResumeDropzone({ compact = false, onUploaded }: { compact?: bool
     }
     upload.mutate(file, {
       onSuccess: () => {
-        toast.success("Resume parsed. Check the profile below.")
+        toast.success("Resume parsed. Check the profile below.", {
+          description: "Then start a new search to see jobs for this resume.",
+        })
         onUploaded?.()
       },
       onError: (e) => toast.error(e.message),
