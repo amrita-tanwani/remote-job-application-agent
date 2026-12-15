@@ -89,7 +89,7 @@ approval**.
 - **Apply by email.**
   - When a posting asks for applications by email, Relay finds the address in the description or on the page.
   - It drafts the email, shows any instructions in the posting, and flags lines aimed at AI tools.
-  - It sends from the user's own mailbox (SMTP; Gmail, Outlook or Zoho presets, or a custom server) only when the user presses Send.
+  - It sends from the user's own mailbox (Connect Gmail with Google sign-in, or SMTP: Gmail, Outlook or Zoho presets, or a custom server) only when the user presses Send.
 - **Manual:** "Mark as submitted" for applications sent another way.
 - Never apply to the same job twice [APPLY-4].
 

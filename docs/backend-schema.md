@@ -235,10 +235,10 @@ The user's own outgoing mailbox for apply-by-email. One row per user.
 | Column | Type | Notes |
 |---|---|---|
 | `user_id` | FK → users.id, PK | |
-| `provider` | String(20) | `gmail`, `outlook`, `zoho` or custom |
-| `smtp_host`, `smtp_port`, `security` | | `security`: `starttls` or `ssl` |
+| `provider` | String(20) | SMTP: `gmail`, `outlook`, `zoho` or `custom`. `gmail_api`: Gmail connected with Google OAuth, sent over HTTPS |
+| `smtp_host`, `smtp_port`, `security` | | `security`: `starttls` or `ssl`; for `gmail_api`: `gmail.googleapis.com`, 443, `https` |
 | `username`, `from_email`, `from_name` | | |
-| `password_encrypted` | Text | Fernet-encrypted; never returned by the API |
+| `password_encrypted` | Text | Fernet-encrypted SMTP password, or the Gmail refresh token (`gmail.send` scope only) for `gmail_api`; never returned by the API |
 | `updated_at`, `verified_at` | DateTime | |
 
 ### `learned_answers`

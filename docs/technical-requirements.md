@@ -63,6 +63,7 @@ In-memory sliding window per client IP (single process):
 | `POST /extension/client/pair`, `/extension/pairing-codes` | 10 / min |
 | `POST /extension/client/sessions/*` | 30 / min |
 | `POST /mail/settings/test` | 5 / min |
+| `POST /mail/google/*` | 10 / min |
 | Anything else | 240 / min |
 
 Plus a per-account lockout after 5 wrong passwords in 15 minutes.
@@ -115,6 +116,7 @@ Plus a per-account lockout after 5 wrong passwords in 15 minutes.
 | `DEFAULT_CANDIDATE_COUNTRY` | no | used when the resume has no country |
 | `EXTENSION_PAIRING_CODE_MINUTES`, `APPLY_SESSION_MINUTES` | no | 10 / 30 |
 | `SMTP_TIMEOUT_SECONDS`, `SMTP_ALLOW_PRIVATE_HOSTS` | no | 20 / false |
+| `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_OAUTH_REDIRECT_URI` | no | enable Connect Gmail (see DEPLOY.md) |
 | `LOGIN_MAX_FAILURES`, `LOGIN_FAILURE_WINDOW_MINUTES` | no | 5 / 15 |
 
 ### Frontend

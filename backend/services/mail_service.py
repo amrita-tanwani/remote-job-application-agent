@@ -1,10 +1,12 @@
 """
-The user's outgoing mail account (SMTP) for jobs that take applications
-by email.
+The user's outgoing mail account for jobs that take applications by
+email: an SMTP server, or Gmail connected with Google OAuth (sent through
+the Gmail API over HTTPS, see gmail_api; works where SMTP is blocked).
 
-The password is stored encrypted and never returned. Gmail needs an App
-Password (Google Account > Security > 2-Step Verification > App
-passwords); the normal account password is refused by Google.
+The password (or Gmail refresh token) is stored encrypted and never
+returned. Gmail over SMTP needs an App Password (Google Account >
+Security > 2-Step Verification > App passwords); the normal account
+password is refused by Google.
 """
 
 import errno
@@ -22,6 +24,7 @@ from core.config import settings
 from core.secret_box import SecretUnavailable, decrypt, encrypt
 from database.connection import SessionLocal
 from database.models import MailSettings
+from services import gmail_api
 
 
 PRESETS = {
@@ -77,6 +80,69 @@ def _view(row: MailSettings | None) -> dict | None:
     }
 
 
+def _is_gmail_api(row: MailSettings | None) -> bool:
+    return row is not None and row.provider == gmail_api.PROVIDER
+
+
+def _revoke_gmail(encrypted_token: str | None):
+    """Best effort: remove Relay's access at Google for a stored refresh token."""
+
+    if not encrypted_token:
+        return
+    try:
+        gmail_api.revoke(decrypt(encrypted_token))
+    except SecretUnavailable:
+        logger.info("Couldn't decrypt the Gmail token to revoke it")
+
+
+def gmail_options() -> dict:
+    return {"gmail_api": gmail_api.enabled()}
+
+
+def gmail_start_url(user_id: int, from_name: str | None) -> str:
+    try:
+        return gmail_api.start_url(user_id, from_name)
+    except gmail_api.GmailError as error:
+        raise MailError(str(error)) from error
+
+
+def connect_gmail(user_id: int, code: str, state: str) -> dict:
+    """Finish "Connect Gmail": keep the encrypted refresh token, send as that address."""
+
+    try:
+        payload = gmail_api.read_state(user_id, state)
+        account = gmail_api.exchange_code(code)
+    except gmail_api.GmailError as error:
+        raise MailError(str(error)) from error
+
+    old_token = None
+    with SessionLocal() as db:
+        row = db.get(MailSettings, user_id)
+        if row is None:
+            row = MailSettings(user_id=user_id)
+            db.add(row)
+        elif _is_gmail_api(row):
+            old_token = row.password_encrypted
+
+        row.provider = gmail_api.PROVIDER
+        row.smtp_host = gmail_api.API_HOST
+        row.smtp_port = 443
+        row.security = "https"
+        row.username = account["email"]
+        row.from_email = account["email"]
+        row.from_name = payload.get("name") or row.from_name
+        row.password_encrypted = encrypt(account["refresh_token"])
+        row.updated_at = _now()
+        row.verified_at = _now()
+        db.commit()
+        view = _view(row)
+
+    # A reconnect gets a new refresh token: the old one is no longer needed.
+    if old_token:
+        _revoke_gmail(old_token)
+    return view
+
+
 def get_mail_settings(user_id: int) -> dict | None:
     with SessionLocal() as db:
         return _view(db.get(MailSettings, user_id))
@@ -121,6 +187,11 @@ def save_mail_settings(user_id: int, data: dict) -> dict:
 
         if row is None and not password:
             raise MailError("Enter the password (for Gmail: an App Password).")
+        # Switching from Connect Gmail to SMTP: the stored secret is a Google
+        # token, not a mail password.
+        gmail_token = row.password_encrypted if _is_gmail_api(row) else None
+        if gmail_token and not password:
+            raise MailError("Enter the password for this mail server (for Gmail: an App Password).")
 
         if row is None:
             row = MailSettings(user_id=user_id)
@@ -142,7 +213,10 @@ def save_mail_settings(user_id: int, data: dict) -> dict:
             row.verified_at = None
         row.updated_at = _now()
         db.commit()
-        return _view(row)
+        view = _view(row)
+
+    _revoke_gmail(gmail_token)
+    return view
 
 
 def delete_mail_settings(user_id: int) -> bool:
@@ -150,9 +224,11 @@ def delete_mail_settings(user_id: int) -> bool:
         row = db.get(MailSettings, user_id)
         if row is None:
             return False
+        gmail_token = row.password_encrypted if _is_gmail_api(row) else None
         db.delete(row)
         db.commit()
-        return True
+    _revoke_gmail(gmail_token)
+    return True
 
 
 def _blocked_message(row) -> str:
@@ -231,13 +307,19 @@ def test_mail_settings(user_id: int) -> dict:
     """Log in to the mail server (sends nothing)."""
 
     row = _load(user_id)
-    try:
-        server = _open(row)
-        server.quit()
-    except (MailError, SecretUnavailable):
-        raise
-    except Exception as error:  # noqa: BLE001 - mapped to a message
-        raise _login_error(row, error) from error
+    if _is_gmail_api(row):
+        try:
+            gmail_api.access_token(decrypt(row.password_encrypted))
+        except gmail_api.GmailError as error:
+            raise MailError(str(error)) from error
+    else:
+        try:
+            server = _open(row)
+            server.quit()
+        except (MailError, SecretUnavailable):
+            raise
+        except Exception as error:  # noqa: BLE001 - mapped to a message
+            raise _login_error(row, error) from error
 
     with SessionLocal() as db:
         stored = db.get(MailSettings, user_id)
@@ -274,6 +356,13 @@ def send_mail(
         name, data, mime = attachment
         maintype, _, subtype = (mime or "application/octet-stream").partition("/")
         message.add_attachment(data, maintype=maintype, subtype=subtype or "octet-stream", filename=name)
+
+    if _is_gmail_api(row):
+        try:
+            gmail_api.send(decrypt(row.password_encrypted), message)
+        except gmail_api.GmailError as error:
+            raise MailError(str(error)) from error
+        return {"message_id": message["Message-ID"], "from": row.from_email}
 
     try:
         server = _open(row)

@@ -7,8 +7,11 @@ from core.dependencies import get_current_user
 from core.secret_box import SecretUnavailable
 from services.mail_service import (
     MailError,
+    connect_gmail,
     delete_mail_settings,
     get_mail_settings,
+    gmail_options,
+    gmail_start_url,
     save_mail_settings,
     test_mail_settings,
 )
@@ -40,8 +43,48 @@ class MailSettingsRequest(BaseModel):
         return self
 
 
+class GmailStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    from_name: str | None = Field(default=None, max_length=120)
+
+
+class GmailConnectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(min_length=1, max_length=2048)
+    state: str = Field(min_length=1, max_length=4096)
+
+
 def _fail(error: Exception):
     raise HTTPException(status_code=400, detail=str(error))
+
+
+@router.get("/options")
+def mail_options(current_user=Depends(get_current_user)):
+    """Which ways of sending this server offers (Connect Gmail needs an OAuth client)."""
+
+    return gmail_options()
+
+
+@router.post("/google/start")
+def start_gmail(data: GmailStartRequest, current_user=Depends(get_current_user)):
+    """Google's consent page for Connect Gmail (the browser goes there)."""
+
+    try:
+        return {"url": gmail_start_url(current_user["id"], data.from_name)}
+    except MailError as error:
+        _fail(error)
+
+
+@router.post("/google/connect")
+def finish_gmail(data: GmailConnectRequest, current_user=Depends(get_current_user)):
+    """Called by the frontend's /api/mail/google/callback with Google's code."""
+
+    try:
+        return {"settings": connect_gmail(current_user["id"], data.code, data.state)}
+    except (MailError, SecretUnavailable) as error:
+        _fail(error)
 
 
 @router.get("/settings")

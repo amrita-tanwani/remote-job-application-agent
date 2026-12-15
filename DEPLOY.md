@@ -141,9 +141,9 @@ account in Settings revokes the access at Google.
 
 - **Applying by email needs outgoing SMTP, which Railway blocks on the
   Trial and Hobby plans** (ports 25, 465, 587, 2525). Users then see
-  "Couldn't connect to the mail server …" when they test or send. Either
-  upgrade the workspace to Railway Pro, or send through an email service's
-  HTTPS API instead of SMTP. Applying through the extension is unaffected.
+  "Couldn't connect to the mail server …" when they test or send. Set up
+  **Connect Gmail** (section 6), which sends over HTTPS, or upgrade the
+  workspace to Railway Pro. Applying through the extension is unaffected.
 
 - **Production starts with an empty database.** Your local data stays on
   your computer (its resume paths are Windows-style and won't work on

@@ -38,6 +38,7 @@ export const keys = {
   standardAnswers: ["standard-answers"] as const,
   learned: ["learned-answers"] as const,
   mailSettings: ["mail-settings"] as const,
+  mailOptions: ["mail-options"] as const,
   emailApply: (id: number) => ["email-apply", id] as const,
 }
 
@@ -354,13 +355,16 @@ export function useSaveStandardAnswers() {
 
 // ------------------------------------------------------------- email apply
 
-export type MailProvider = "gmail" | "outlook" | "zoho" | "custom"
+/** SMTP providers the form offers. */
+export type SmtpProvider = "gmail" | "outlook" | "zoho" | "custom"
+/** "gmail_api": Gmail connected with Google OAuth, sent over HTTPS. */
+export type MailProvider = SmtpProvider | "gmail_api"
 
 export type MailSettings = {
   provider: MailProvider
   smtp_host: string
   smtp_port: number
-  security: "starttls" | "ssl"
+  security: "starttls" | "ssl" | "https"
   username: string
   from_email: string
   from_name: string | null
@@ -370,7 +374,7 @@ export type MailSettings = {
 }
 
 export type MailSettingsInput = {
-  provider: MailProvider
+  provider: SmtpProvider
   username: string
   password?: string
   from_email?: string
@@ -385,6 +389,21 @@ export const useMailSettings = () =>
     queryKey: keys.mailSettings,
     queryFn: () => api<{ settings: MailSettings | null }>("mail/settings").then((r) => r.settings),
   })
+
+export const useMailOptions = () =>
+  useQuery({
+    queryKey: keys.mailOptions,
+    queryFn: () => api<{ gmail_api: boolean }>("mail/options"),
+    staleTime: 5 * 60_000,
+  })
+
+/** Google's consent URL for Connect Gmail; the caller sends the browser there. */
+export function useStartGmail() {
+  return useMutation({
+    mutationFn: (fromName?: string) =>
+      api<{ url: string }>("mail/google/start", { method: "POST", body: json({ from_name: fromName || undefined }) }),
+  })
+}
 
 export function useSaveMailSettings() {
   const qc = useQueryClient()

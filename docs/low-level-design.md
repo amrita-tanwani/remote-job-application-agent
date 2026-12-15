@@ -57,6 +57,7 @@ Rate-limit rules (`core/middleware.py`, `RULES`; method + path prefix, max reque
 | POST | `/api/v1/extension/pairing-codes` | 10 | 60 |
 | POST | `/api/v1/extension/client/sessions/` | 30 | 60 |
 | POST | `/api/v1/mail/settings/test` | 5 | 60 |
+| POST | `/api/v1/mail/google/` | 10 | 60 |
 | any | anything else (`DEFAULT`) | 240 | 60 |
 
 Exceeding a limit returns 429 with `Retry-After`.
@@ -125,7 +126,10 @@ All paths are under `/api/v1`. "User" = bearer access token; "Ext" = extension t
 | POST | `/extension/client/sessions/{id}/learn` | Ext | Save the user's answers; 410 if the session is gone |
 | POST | `/extension/client/sessions/{id}/submitted` | Ext | Mark submitted, end session |
 | POST | `/extension/client/sessions/{id}/cancel` | Ext | End session |
-| GET / PUT / DELETE | `/mail/settings` | User | Outgoing mailbox |
+| GET / PUT / DELETE | `/mail/settings` | User | Outgoing mailbox (DELETE also revokes a connected Gmail at Google) |
+| GET | `/mail/options` | User | `{"gmail_api": bool}`: whether Connect Gmail is configured |
+| POST | `/mail/google/start` | User | Google consent URL; `state` is a signed 10-minute token bound to the user |
+| POST | `/mail/google/connect` | User | Exchange Google's code (called by the frontend callback); stores the encrypted refresh token |
 | POST | `/mail/settings/test` | User | Test the SMTP login |
 | GET | `/health` | — | Liveness |
 | GET | `/ready` | — | Database reachable, checkpointer loaded, LLM configured; 503 otherwise |
@@ -266,6 +270,7 @@ and personal learned answers.
 - `email_apply_service.analyze_posting(description)`: converts HTML to text, decodes Cloudflare-protected addresses (`decode_cloudflare`), finds addresses and `mailto:` links, the requested subject, instructions, and lines aimed at AI tools (`_is_ai_trap`).
 - `record_page_emails`: stores addresses the extension found on the posting page.
 - `send_application_email`: builds the message (cover note + signature, resume attached), sends with `mail_service.send_mail`, marks the application `submitted`, writes an audit event.
+- `gmail_api` (Connect Gmail): Google OAuth with scopes `openid email gmail.send`; the refresh token is stored encrypted; mail goes out through the Gmail API over HTTPS (works where outbound SMTP is blocked, e.g. Railway Trial/Hobby). `mail_service` uses it when `provider = gmail_api` for test and send, and revokes the token on remove or reconnect.
 - `mail_service`: presets for Gmail (`smtp.gmail.com:587`, STARTTLS; App Password required), Outlook (`smtp.office365.com:587`, STARTTLS) and Zoho (`smtp.zoho.com:465`, SSL); custom servers allowed; private/loopback hosts refused unless `SMTP_ALLOW_PRIVATE_HOSTS`; header values cleaned; timeout 20 s.
 
 ## 6. Frontend BFF (`frontend/app/api`)
@@ -276,6 +281,7 @@ and personal learned answers.
 | `api/auth/logout` | Revokes the refresh token, clears cookies |
 | `api/proxy/[...path]` | Forwards to `BACKEND_URL/api/v1/<path>` with `Authorization: Bearer <relay_at>`, `X-Relay-Proxy`, `X-Forwarded-For` (client IP chosen by `TRUSTED_PROXY_COUNT`). On 401 refreshes once and retries. Same-origin check (`isSameOrigin`) on state-changing requests. Refuses `auth/*` token routes and `extension/client/*` (those go through `api/auth` and `api/ext`). Streams SSE responses |
 | `api/ext/[...path]` | Extension relay. Only allow-listed paths: `pair`, `me`, `disconnect`, `session`, and `sessions/<uuid>/(kit|resume|submitted|cancel|answers|apply-email|learn)`. Forwards the extension's bearer token to `/api/v1/extension/client/*`. Small bodies only |
+| `api/mail/google/callback` | Google redirects here after Connect Gmail; forwards `code` + `state` with the user's session to `/mail/google/connect`, then redirects to `/settings#email` with the outcome in a short-lived cookie |
 | `api/health` | Frontend status and backend reachability |
 
 Data fetching on pages uses TanStack Query hooks in `lib/queries.ts`. The
